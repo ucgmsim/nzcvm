@@ -12,7 +12,6 @@ from typing import Annotated, Any
 import dask
 import psutil
 import typer
-from dask.diagnostics import profile_visualize
 from dask.distributed import Client, LocalCluster
 from mashumaro import MissingField
 from mashumaro.exceptions import InvalidFieldValue
@@ -299,8 +298,6 @@ def generate(
         if monitor:
             exit_stack.enter_context(ResourceMonitor())
 
-        profilers = []
-
         try:
             velocity_model_spec = VelocityModelConfig.read_config(config, config_format)
         except (InvalidFieldValue, MissingField) as e:
@@ -323,6 +320,3 @@ def generate(
         formats.write_velocity_model(
             velocity_model, output, output_format, quantise_arrays=quantise
         )
-
-    if profilers:
-        profile_visualize.visualize(profilers)
