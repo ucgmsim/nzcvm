@@ -27,7 +27,9 @@ import numpy as np
 import xarray as xr
 from pyproj import Transformer
 
-#: 4×4 homogeneous affine matrix operating on (x, y, z, 1) column vectors.
+#: Homogeneous affine matrix: 3×3 on (x, y, 1) column vectors for 2-D
+#: transforms, or 4×4 on (x, y, z, 1) for 3-D. :func:`apply_affine_transform`
+#: takes only the 3×3 form.
 #: Compose transforms left-to-right with ``@``. The leftmost matrix applies
 #: last, so ``A @ B`` applies *B* first, then *A*.
 Affine = np.ndarray[tuple[int, int], np.dtype[np.float32]]
