@@ -303,7 +303,9 @@ def test_path_type_defaults_resolve_home(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     assert path_type()(Path("~/file.txt")) == tmp_path / "file.txt"
-    assert path_type(resolve=False)(Path("~/file.txt")) == Path("~/file.txt")
+    assert path_type(resolve=False, exists=False)(Path("~/file.txt")) == Path(
+        "~/file.txt"
+    )
 
 
 def test_path_type_dir_only_rejects_file(file_and_dir) -> None:
