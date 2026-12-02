@@ -13,8 +13,9 @@ basins. The groups are:
     offshore model, and of a curved fault surface show the cost per point.
 ``micro/``
     The xarray wrappers around the Rust hot loops: ``qualities.blend``,
-    ``QualitiesSchema`` construction and ``ModelTree.query_many``, each with
-    the plain call it wraps for reference. The Rust query alone
+    ``QualitiesSchema`` and ``make_qualities`` construction and
+    ``ModelTree.query_many``, each with the plain call it wraps for
+    reference. The Rust query alone
     (``query_many_raw``) also runs on the same points in spatial and in
     shuffled order, and on points inside and outside the basins.
 ``surface/``
@@ -290,11 +291,18 @@ def _qualities(n: int, seed: int) -> Qualities:
     return QualitiesSchema.from_dataset(xr.Dataset(values))
 
 
-def _blend(n: int, sparse: bool) -> Callable[[], Qualities]:
+#: Fraction of the points that each blend mask selects. The sparse mask is like
+#: the one the Ely taper leaves when few points are shallow.
+MASKS = {"no_mask": None, "sparse_mask": 0.01, "dense_mask": 0.9}
+
+
+def _blend(n: int, mask: str) -> Callable[[], Qualities]:
     lhs, out = _qualities(n, 0), _qualities(n, 1)
-    # A sparse mask, as the Ely taper leaves when few points are shallow.
+    fraction = MASKS[mask]
     where = (
-        np.random.default_rng(2).uniform(size=_columns(n)) < 0.01 if sparse else None
+        None
+        if fraction is None
+        else np.random.default_rng(2).uniform(size=_columns(n)) < fraction
     )
     return lambda: qualities.blend(lhs, out, out=out, where=where)
 
@@ -311,6 +319,8 @@ def _schema(n: int, how: str) -> Callable[[], object]:
             return lambda: QualitiesSchema.new(**arrays)
         case "from_dataset":
             return lambda: QualitiesSchema.from_dataset(dataset)
+        case "make_qualities":
+            return lambda: qualities.make_qualities(arrays)
         case "plain_dataset":
             return lambda: xr.Dataset(arrays)
     raise ValueError(how)
@@ -421,19 +431,15 @@ def _micro_cases() -> list[Case]:
     for n, label in ((SMALL, f"{SMALL}"), (LARGE, "1e5")):
         cases += [
             Case(
-                f"micro/blend[no_mask_{label}]",
-                functools.partial(_blend, n, False),
+                f"micro/blend[{mask}_{label}]",
+                functools.partial(_blend, n, mask),
                 repeat=20,
                 points=n,
-            ),
-            Case(
-                f"micro/blend[sparse_mask_{label}]",
-                functools.partial(_blend, n, True),
-                repeat=20,
-                points=n,
-            ),
+                memory=n == LARGE,
+            )
+            for mask in MASKS
         ]
-    for how in ("new", "from_dataset", "plain_dataset"):
+    for how in ("new", "from_dataset", "make_qualities", "plain_dataset"):
         cases.append(
             Case(
                 f"micro/qualities_schema[{how}_{SMALL}]",
