@@ -28,7 +28,7 @@ from nzcvm.config.layers.offshore import (
     VelocityModel1D,
 )
 from nzcvm.coordinates import Coordinate
-from nzcvm.grids.grid import grid_like_at_depth
+from nzcvm.grids.grid import ColumnSubset, grid_like_at_depth
 from nzcvm.interpolation import step_interpolator
 from nzcvm.layers.core import Layer
 from nzcvm.qualities import QualitiesSchema
@@ -153,48 +153,79 @@ class OffshoreBasinLayer(Layer[OffshoreBasinConfig], config_cls=OffshoreBasinCon
         if model_range == ModelRange.TOMOGRAPHY:
             return self.next_layer(grid, model_range=model_range)
 
+        # Points outside the offshore body keep the next layer's result. The
+        # offshore queries run only on the columns and levels that reach into
+        # it, which on a points grid are the points inside it.
+        result = self.next_layer(grid, model_range=model_range)
+
         is_above_model_bottom_depth = grid.depth < self.model.absolute_bottom
         if not is_above_model_bottom_depth.any():
             logger.debug("Chunk below maximum basin depth, skipping calculation.")
-            return self.next_layer(grid, model_range=model_range)
+            return result
 
         logger.debug("Calculating offshore distances")
         offshore_distance = grid[Coordinate.COASTLINE]
         logger.debug("Offshore distances calculated")
         is_offshore = offshore_distance > 0
 
-        basin_depth = self.model.depth(offshore_distance)
-
         if not is_offshore.any():
             logger.debug("Chunk entirely within onshore region, skipping calculation.")
-            return self.next_layer(grid, model_range=model_range)
+            return result
 
-        is_above_basin = grid.depth < basin_depth
+        basin_depth = self.model.depth(offshore_distance)
+        is_in_body = (grid.depth < basin_depth) & is_offshore
 
-        if not is_above_basin.any():
+        if not is_in_body.any():
             logger.debug("Chunk below basin surface, skipping calculation.")
-            return self.next_layer(grid, model_range=model_range)
+            return result
 
+        subset = ColumnSubset.from_mask(is_in_body)
+        offshore = self._offshore(subset.select(grid), subset.select(result))
+        if offshore is not None:
+            subset.scatter(offshore, result, where=subset.mask)
+        return result
+
+    def _offshore(self, grid: Grid, background: Qualities) -> Qualities | None:
+        """Composite the offshore body onto *grid*, the part of a chunk in it.
+
+        Parameters
+        ----------
+        grid :
+            Columns of the chunk, from the top down.
+        background :
+            The next layer's result on *grid*, which becomes the out buffer.
+
+        Returns
+        -------
+        Qualities or None
+            The composited qualities on *grid*, valid inside the offshore
+            body, or ``None`` if *grid* lies inside a basin at the surface
+            and the background stands.
+        """
         surface_layer = grid_like_at_depth(grid, 0.0)
         footprint = (
             self.next_layer(surface_layer, model_range=ModelRange.BASINS)
-            .squeeze()
+            .squeeze(Coordinate.K, drop=True)
             .alpha
         )
 
+        # These two shortcuts decide for all of *grid* at once, the columns
+        # that reach into the offshore body.
         if np.allclose(footprint, 1.0):
             logger.debug(
-                "Chunk inside basin at surface, skipping offshore calculation."
+                "Offshore columns inside basin at surface, skipping offshore "
+                "calculation."
             )
-            return self.next_layer(grid, model_range=model_range)
+            return None
 
         basins = self.next_layer(grid, model_range=ModelRange.BASINS)
 
         if np.allclose(basins.alpha, 1.0):
-            logger.debug("Chunk inside modelled basin, skipping offshore calculation.")
+            logger.debug(
+                "Offshore columns inside modelled basin, skipping offshore calculation."
+            )
             return basins
 
-        background = self.next_layer(grid, model_range=model_range)
         offshore_qualities = self.model.qualities(grid.depth)
 
         # How much basin was present at the surface but has faded out at this
@@ -204,13 +235,12 @@ class OffshoreBasinLayer(Layer[OffshoreBasinConfig], config_cls=OffshoreBasinCon
         faded = (footprint - basins.alpha).clip(0.0, 1.0)
         offshore_qualities[Component.ALPHA] = offshore_qualities.alpha * (1.0 - faded)
 
-        # Composite offshore over the background, then basins over the lot, only
-        # where the offshore body exists. The background already renders basins
-        # onto tomography, but wherever the basin is present the offshore is
-        # either occluded by it or opaque itself, so re-compositing the basin on
-        # top doesn't double count.
-        mask = (is_above_basin & is_offshore).values
-        qualities.blend(offshore_qualities, background, out=background, where=mask)
-        qualities.blend(basins, background, out=background, where=mask)
+        # Composite offshore over the background, then basins over the lot. The
+        # caller keeps the result only where the offshore body exists. The
+        # background already renders basins onto tomography, but wherever the
+        # basin is present the offshore is either occluded by it or opaque
+        # itself, so re-compositing the basin on top doesn't double count.
+        qualities.blend(offshore_qualities, background, out=background)
+        qualities.blend(basins, background, out=background)
 
         return background
