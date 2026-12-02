@@ -280,6 +280,12 @@ clippy:
 
 lint: ty ruff clippy
 
+# Layer pipeline benchmarks over the synthetic root, which they build with
+# `just synthetic` if it's missing. Extra arguments go to the script, such as
+# `-k points` to select benchmarks or `--json base.json` to save the results.
+bench *args:
+    uv run --dev python benchmarks/benchmark_queries.py {{ args }}
+
 # Rebuild the README fence diagram, docs/images/canterbury_fence.png, from a
 # fresh run of examples/canterbury.toml. scripts/canterbury_fence.toml places
 # the fences and sets the view. Needs resources/ and models/.

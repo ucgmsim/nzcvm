@@ -62,6 +62,9 @@ DEP002 = ["zfpy"]
 # scripts/site_database.py streams Parquet with pyarrow directly. The
 # `pandas[parquet]` extra is what guarantees it is installed.
 DEP003 = ["pyarrow"]
+# The benchmark scripts' helper modules, imported from benchmarks/ itself,
+# which Python puts on the path for a script it runs from there.
+DEP001 = ["_harness", "_synthetic"]
 
 [project.optional-dependencies]
 vis = ["pyvista>=0.47.2", "matplotlib>=3.10"]
