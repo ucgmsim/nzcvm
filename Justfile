@@ -322,7 +322,7 @@ synthetic_basins: synthetic_dem
     {{ synthetic_cli }} profile {{ synthetic_root }}/profile.fd_modfile
     @for basin in gully terrace; do \
         {{ synthetic_cli }} basin $basin {{ synthetic_root }}; \
-        {{ construct }} {{ synthetic_root }} /${basin}_outline.geojson {{ synthetic_root }} /dem.h5 --topography {{ dem }} --output {{ synthetic_root }} /dem.h5 {{ synthetic_root }} /${basin}_basement.h5 {{ synthetic_root }} /models/${basin}.zarr --priority 1 --model {{ synthetic_root }} /profile.fd_modfile; \
+        {{ construct }} {{ synthetic_root }}/${basin}_outline.geojson {{ synthetic_root }}/dem.h5 {{ synthetic_root }}/dem.h5 {{ synthetic_root }}/${basin}_basement.h5 --topography {{ synthetic_root }}/dem.zarr --output {{ synthetic_root }}/models/${basin}.zarr --priority 1 --model {{ synthetic_root }}/profile.fd_modfile; \
     done
 
 synthetic_models: synthetic_tomography synthetic_basins
