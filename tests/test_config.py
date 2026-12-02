@@ -244,6 +244,13 @@ def test_in_choices_rejects_non_member() -> None:
         (lt(5), 5, "Must be strictly less than 5, got 5"),
         (le(5), 6, "Must be less than or equal to 5, got 6"),
         (min_len(3), "ab", "Minimum allowed length/size is 3, got length 2"),
+        (max_len(2), "abc", "Maximum allowed length/size is 2, got length 3"),
+        (
+            regex(r"^\d+$"),
+            "abc",
+            "String does not match the required pattern: r'^\\d+$'",
+        ),
+        (in_choices(["a"]), "z", "Value must be one of {'a'}, got 'z'"),
     ],
 )
 def test_validator_errors_state_limit_and_value(validator, value, msg) -> None:
@@ -324,6 +331,26 @@ def test_path_type_file_only_rejects_dir(file_and_dir) -> None:
     with pytest.raises(ValueError) as excinfo:
         check(d)
     assert str(excinfo.value) == f"Path must be a file, but it is a directory: '{d}'"
+
+
+def test_path_type_defaults_require_existence(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.txt"
+    with pytest.raises(ValueError) as excinfo:
+        path_type()(missing)
+    assert str(excinfo.value) == f"Path does not exist: '{missing}'"
+
+
+def test_path_type_unresolved_checks_literal_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_and_dir
+) -> None:
+    # With resolve=False the existence check must use the path verbatim, so an
+    # unexpanded ``$VAR`` path is missing even though its expansion exists.
+    monkeypatch.setenv("NZCVM_TEST_ROOT", str(tmp_path))
+    unexpanded = Path("$NZCVM_TEST_ROOT/file.txt")
+    assert path_type()(unexpanded) == tmp_path / "file.txt"
+    with pytest.raises(ValueError) as excinfo:
+        path_type(resolve=False)(unexpanded)
+    assert str(excinfo.value) == f"Path does not exist: '{unexpanded}'"
 
 
 def test_path_type_unresolved_passes_none() -> None:
