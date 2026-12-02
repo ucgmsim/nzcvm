@@ -37,7 +37,7 @@ from nzcvm.config.layers.core import LayerConfig
 from nzcvm.grids.grid import Grid
 from nzcvm.layers.core import Layer
 from nzcvm.layers.functional import functional_layer
-from nzcvm.qualities import Qualities, QualitiesSchema
+from nzcvm.qualities import Qualities, make_qualities
 from nzcvm.query import ModelRange
 
 # ---------------------------------------------------------------------------
@@ -73,13 +73,15 @@ def constant(
     # ones_like keeps the grid's coordinates, which map_blocks requires of any
     # grid carrying dimension coordinates (a borehole grid's site labels, say).
     ones = xr.ones_like(grid.x)
-    return QualitiesSchema.new(
-        rho=ones * rho,
-        vp=ones * vp,
-        vs=ones * vs,
-        qp=ones * qp,
-        qs=ones * qs,
-        alpha=ones * alpha,
+    return make_qualities(
+        {
+            "rho": ones * rho,
+            "vp": ones * vp,
+            "vs": ones * vs,
+            "qp": ones * qp,
+            "qs": ones * qs,
+            "alpha": ones * alpha,
+        }
     )
 
 
