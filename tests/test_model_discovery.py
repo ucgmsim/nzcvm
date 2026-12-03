@@ -273,6 +273,9 @@ def test_footprint_that_is_not_wkb_raises(tmp_path: Path) -> None:
 
 # Names a random tree draws from: plain folders, stores, a hidden folder.
 NAMES = ["a", "b", ".h", "s.zarr", "t.zarr"]
+# Each glob matches only names ending in .zarr, so every directory one
+# matches is a store, as for real model globs. A glob that matched a plain
+# folder would stop the walk short of the stores inside it.
 GLOBS = [
     "*.zarr",
     "s.zarr",
@@ -281,7 +284,7 @@ GLOBS = [
     "*.zarr/",
     "a/../*.zarr",
     "**/t.zarr",
-    ".h/*",
+    ".h/*.zarr",
 ]
 
 
@@ -303,6 +306,8 @@ def _build(root: Path, tree: list[tuple[tuple[str, ...], str]]) -> None:
         ancestors = [root.joinpath(*parts[:i]) for i in range(1, len(parts))]
         if (
             any(p.endswith(".zarr") for p in parts[:-1])
+            # A link named like a store could lead to stores inside it.
+            or (kind == "link" and parts[-1].endswith(".zarr"))
             or path.exists(follow_symlinks=False)
             or any(
                 a.exists(follow_symlinks=False) and not a.is_dir(follow_symlinks=False)
