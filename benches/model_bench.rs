@@ -140,6 +140,28 @@ fn bench_tree_queries(c: &mut Criterion) {
     group.finish();
 }
 
+/// A column of points a tenth of a cell apart down the 48³ tomography, in
+/// order as a grid chunk passes them (k varying first), with and without the
+/// hint that starts each point's search where the point before was found.
+fn bench_column_queries(c: &mut Criterion) {
+    let mut group = c.benchmark_group("Column_Query");
+    let tree = ModelTree::new(vec![tree_model(grid_mesh(48, 0.0, 1.0), 1)]);
+    let column: Vec<_> = (0..400)
+        .map(|k| Point4::new(20.3, 20.6, 1.05 + 0.1 * k as Real, 0.0))
+        .collect();
+    for (name, hint) in [("plain", false), ("hinted", true)] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut query = tree.batch_query(hint);
+                for &point in &column {
+                    black_box(query(black_box(point), None, 0, 255));
+                }
+            })
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
@@ -147,6 +169,7 @@ criterion_group! {
     targets =
         bench_mesh_queries,
         bench_tree_queries,
+        bench_column_queries,
 
 }
 

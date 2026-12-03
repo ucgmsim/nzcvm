@@ -89,6 +89,7 @@ mod nzcvm {
         pub priority_lo: u8,
         pub priority_hi: u8,
         pub order: Order,
+        pub hint: bool,
     }
 
     #[pymethods]
@@ -106,9 +107,13 @@ mod nzcvm {
         ///     order rather than the given one. ``None`` sorts large batches
         ///     whose consecutive points lie far apart. The results are the
         ///     same either way; only the speed differs.
+        /// hint :
+        ///     Whether each point's search of a mesh starts from where the
+        ///     point before was found in it. The results are the same
+        ///     either way; only the speed differs.
         #[new]
-        #[pyo3(signature = (priority_lo, priority_hi, sort=None))]
-        pub fn new(priority_lo: u8, priority_hi: u8, sort: Option<bool>) -> Self {
+        #[pyo3(signature = (priority_lo, priority_hi, sort=None, hint=true))]
+        pub fn new(priority_lo: u8, priority_hi: u8, sort: Option<bool>, hint: bool) -> Self {
             QueryParams {
                 priority_lo,
                 priority_hi,
@@ -117,6 +122,7 @@ mod nzcvm {
                     Some(true) => Order::Spatial,
                     Some(false) => Order::Given,
                 },
+                hint,
             }
         }
     }
@@ -554,7 +560,8 @@ mod nzcvm {
         /// * `coords` – [`QueryCoordinates`] bundling the four `(N,)` float32
         ///   coordinate arrays.
         /// * `params` – priority bounds; use `QueryParams(0, 255)` for all models.
-        ///   Its visiting order decides only the speed: see [`batch::query_into`].
+        ///   Its visiting order and hint decide only the speed: see
+        ///   [`batch::query_into`].
         ///
         /// The GIL is released during the hot loop so other Python threads
         /// can run concurrently.
@@ -607,6 +614,7 @@ mod nzcvm {
                     params.priority_lo,
                     params.priority_hi,
                     params.order,
+                    params.hint,
                 );
             });
             Ok(())
