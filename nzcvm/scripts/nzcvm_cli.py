@@ -12,14 +12,11 @@ from typing import Annotated, Any
 import dask
 import psutil
 import typer
-from dask.distributed import Client, LocalCluster
 from mashumaro import MissingField
 from mashumaro.exceptions import InvalidFieldValue
 from rich.console import Console, Group
 from rich.panel import Panel
-from rich.syntax import Syntax
 from rich.table import Table
-from tqdm.dask import TqdmCallback
 
 from nzcvm import formats, plugins, registry
 from nzcvm.config import VelocityModelConfig, VelocityModelConfigFormat
@@ -48,6 +45,10 @@ def _extract_error_snippet(config: str, lineno: int) -> tuple[str, int]:
 
 def print_syntax_error(exc: TOMLDecodeError | JSONDecodeError):
     """Formats structural syntax violations elegantly inside one card."""
+    # Imported here, like the other extras below, to keep them off the
+    # start-up path of a plain `nzcvm generate`.
+    from rich.syntax import Syntax
+
     doc = exc.doc  # ty: ignore[unresolved-attribute]
     lineno = exc.lineno  # ty: ignore[unresolved-attribute]
     colno = exc.colno  # ty: ignore[unresolved-attribute]
@@ -270,6 +271,8 @@ def generate(
 
     with exit_stack:
         if distributed:
+            from dask.distributed import Client, LocalCluster
+
             cluster = LocalCluster(
                 processes=False, n_workers=1, threads_per_worker=resolved_n_threads
             )
@@ -293,6 +296,8 @@ def generate(
                 "Distributed scheduler does not support --progress (use the dashboard instead)."
             )
         elif progress:
+            from tqdm.dask import TqdmCallback
+
             exit_stack.enter_context(TqdmCallback())
 
         if monitor:
