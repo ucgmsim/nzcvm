@@ -2,6 +2,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+# Importing hdf5plugin registers its HDF5 filters for every reader in the
+# process, such as surfaces and meshes compressed with them, not only for
+# the netCDF writer below.
+import hdf5plugin
 import shapely
 import xarray as xr
 from numcodecs import ZFPY, Blosc
@@ -22,8 +26,6 @@ def _coerce_attribute_value_to_netcdf(v: Any) -> Any:
 
 
 def _translate_compressor_to_hdf5(dset: xr.Dataset) -> xr.Dataset:
-    import hdf5plugin
-
     dset = dset.copy(deep=False)
 
     for var_name in dset.data_vars:
@@ -75,9 +77,6 @@ def _normalise_dataset_attributes(dset: xr.Dataset) -> xr.Dataset:
 def to_netcdf(
     velocity_model: VelocityModel, path: Path, quantise_arrays: bool = True
 ) -> None:
-    # Only netCDF output needs the HDF5 filters, so leave them out of start-up.
-    import hdf5plugin
-
     hdf5plugin.register(("zfp", "blosc"))
     dtree = velocity_model.to_datatree()
     dtree = dtree.map_over_datasets(_normalise_dataset_attributes)
