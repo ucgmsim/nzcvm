@@ -1,6 +1,7 @@
 """Command-line interface for generating NZCVM velocity models."""
 
 import contextlib
+import importlib
 import logging
 import sys
 from enum import StrEnum
@@ -261,6 +262,12 @@ def generate(
     log_file: Path | None = None,
 ) -> None:
     """Generate a NZCVM velocity model from a config file."""
+    if distributed:
+        # Import distributed before configuring logging, as the module-level
+        # import used to. On import it gives its loggers their own stderr
+        # handler, but only while the root logger has none. (An import
+        # statement would bind `dask` or `distributed` as locals here.)
+        importlib.import_module("dask.distributed")
     configure_logging(log_level.upper(), log_file)
 
     resolved_n_threads = n_threads if n_threads is not None else num_cores()
