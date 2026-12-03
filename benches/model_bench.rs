@@ -114,18 +114,23 @@ fn tree_model(model: MeshModel<Interpolated>, priority: u8) -> TreeModel {
     )
 }
 
-/// A small opaque "basin" over a large "tomography", the overlap the
+/// A small opaque "basin" over a larger "tomography", the overlap the
 /// `ModelTree` blend stops early on. A point in the basin should cost about
 /// one basin lookup, not a basin and a tomography lookup.
+///
+/// The tomography is 48³ (about 0.5M tetrahedra, built in well under a
+/// second): large enough that its lookup dominates, small enough to keep
+/// this group's setup cheap next to `Mesh_Point_Query`.
 fn bench_tree_queries(c: &mut Criterion) {
     let mut group = c.benchmark_group("Tree_Point_Query");
+    // The basin spans [10, 29]³ inside the tomography's [0, 47]³.
     let tree = ModelTree::new(vec![
         tree_model(grid_mesh(20, 10.0, 1.0), 0),
-        tree_model(grid_mesh(160, 0.0, 1.0), 1),
+        tree_model(grid_mesh(48, 0.0, 1.0), 1),
     ]);
     let queries = [
         ("opaque_overlap", Point4::new(20.3, 20.6, 20.2, 0.0)),
-        ("background_only", Point4::new(80.3, 80.6, 80.2, 0.0)),
+        ("background_only", Point4::new(38.3, 38.6, 38.2, 0.0)),
     ];
     for (name, query) in queries {
         group.bench_function(name, |b| {
