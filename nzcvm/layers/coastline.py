@@ -32,16 +32,35 @@ def _read_compressed_shapely_wkb(path: Path) -> shapely.Geometry:
 
 
 def _extract_segments(geometry: shapely.Geometry) -> np.ndarray:
+    """Return each edge of the boundary of `geometry` as a pair of vertices.
+
+    Parameters
+    ----------
+    geometry :
+        Geometry whose boundary to split, normally a polygon or multipolygon.
+
+    Returns
+    -------
+    np.ndarray
+        Segments of shape ``(n, 2, d)``, ``d`` the coordinate dimension, in
+        boundary order: ring by ring, each from its first vertex to its last.
+        An empty array of shape ``(0,)`` if the boundary has no segments.
+    """
     boundary = geometry.boundary
-    lines = boundary.geoms if hasattr(boundary, "geoms") else [boundary]
-
-    extracted_segments = []
-    for line in lines:
-        coords = np.array(line.coords)
-        for i in range(len(coords) - 1):
-            extracted_segments.append([coords[i], coords[i + 1]])
-
-    return np.array(extracted_segments)
+    if boundary is None:
+        # Shapely gives a geometry collection no boundary.
+        raise TypeError(f"{geometry.geom_type} has no boundary to split")
+    # A line's boundary is its endpoints, whose parts are points, and a
+    # point's is empty. Neither adds a segment.
+    parts = shapely.get_parts(boundary)
+    coords, part = shapely.get_coordinates(
+        parts, include_z=bool(shapely.has_z(boundary)), return_index=True
+    )
+    # A segment joins consecutive vertices of the same part.
+    same_part = part[:-1] == part[1:]
+    if not same_part.any():
+        return np.array([])
+    return np.stack([coords[:-1][same_part], coords[1:][same_part]], axis=1)
 
 
 class CoastlineLayer(Layer[CoastlineConfig], config_cls=CoastlineConfig):
