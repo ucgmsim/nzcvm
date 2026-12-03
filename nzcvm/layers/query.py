@@ -9,11 +9,11 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, cast
 
 import shapely
-import xarray as xr
 from shapely import Geometry
 
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.layers.core import Layer
+from nzcvm.models.mesh import read_mesh_geometry
 from nzcvm.models.model import ModelTree
 from nzcvm.query import ModelRange
 
@@ -25,13 +25,12 @@ logger = logging.getLogger(__name__)
 
 
 def _model_intersects_geometry(model_path: Path, geometry: Geometry) -> bool:
-    with xr.open_dataset(model_path) as model:
-        model_geometry = model.attrs.get("geometry")
-        if model_geometry is None:
-            # No geometry recorded (say, a whole-domain tomography model) means
-            # the model has no bounds to prune against, so always load it.
-            return True
-        return shapely.intersects(shapely.from_wkb(model_geometry), geometry)
+    model_geometry = read_mesh_geometry(model_path)
+    if model_geometry is None:
+        # No geometry recorded (say, a whole-domain tomography model) means
+        # the model has no bounds to prune against, so always load it.
+        return True
+    return shapely.intersects(model_geometry, geometry)
 
 
 def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:

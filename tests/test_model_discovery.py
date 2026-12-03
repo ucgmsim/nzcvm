@@ -1,7 +1,8 @@
-"""Tests for how :class:`~nzcvm.layers.query.QueryLayer` finds models.
+"""Tests for how :class:`~nzcvm.layers.query.QueryLayer` finds and selects models.
 
-The layer used to find models with ``rglob``. These tests compare the faster
-walk with it, with the old code inlined as the reference.
+The layer used to find models with ``rglob`` and read each one's footprint
+through :func:`xarray.open_dataset`. These tests compare the faster walk and the
+attribute read with them, with the old code inlined as the reference.
 """
 
 from __future__ import annotations
@@ -10,13 +11,28 @@ import os
 from pathlib import Path
 
 import pytest
+import shapely
+import xarray as xr
 
-from nzcvm.layers.query import _find_models
+from nzcvm.config.layers.query import QueryLayerConfig
+from nzcvm.config.velocity_model import VelocityModelConfig
+from nzcvm.layers.query import _find_models, _model_intersects_geometry
+from nzcvm.models.mesh import mesh_encoding, read_mesh_geometry
+from tests.test_construct_mesh import SIDE, _mesh
 
 
 def _reference_find_models(model_path: Path, globs: list[str]) -> list[Path]:
     """Model discovery as QueryLayer did it before ``_find_models``."""
     return sorted({p for glob in globs for p in model_path.rglob(glob)})
+
+
+def _reference_intersects(model_path: Path, geometry: shapely.Geometry) -> bool:
+    """The footprint check as QueryLayer did it before ``read_mesh_geometry``."""
+    with xr.open_dataset(model_path) as model:
+        model_geometry = model.attrs.get("geometry")
+        if model_geometry is None:
+            return True
+        return shapely.intersects(shapely.from_wkb(model_geometry), geometry)
 
 
 # ---------------------------------------------------------------------------
@@ -106,3 +122,115 @@ def test_find_models_skips_matches_inside_a_store(model_tree: Path) -> None:
     decoy.mkdir()
     assert decoy in _reference_find_models(model_tree, ["*.zarr"])
     assert decoy not in _find_models(model_tree, ["*.zarr"])
+
+
+# ---------------------------------------------------------------------------
+# Footprints
+# ---------------------------------------------------------------------------
+
+
+def _query_model_path(config: VelocityModelConfig) -> Path:
+    (query,) = [layer for layer in config.layers if isinstance(layer, QueryLayerConfig)]
+    return Path(query.model_path)
+
+
+def test_footprint_selection_on_synthetic_root(
+    synthetic_config: VelocityModelConfig,
+) -> None:
+    """Each geometry selects the same models as the xarray-based check did."""
+    model_path = _query_model_path(synthetic_config)
+    stores = _find_models(model_path, ["*.zarr"])
+    footprints = {
+        store: geometry
+        for store in stores
+        if (geometry := read_mesh_geometry(store)) is not None
+    }
+    # The tomography has no footprint, the basins do.
+    assert footprints and len(footprints) < len(stores)
+
+    union = shapely.union_all(list(footprints.values()))
+    geometries = [
+        shapely.box(*union.bounds),
+        # A point in one basin and in no other.
+        *(
+            shapely.Point(*shapely.point_on_surface(footprint).coords[0]).buffer(1.0)
+            for footprint in footprints.values()
+        ),
+        # Nowhere near any basin.
+        shapely.box(*union.bounds).buffer(1e6).difference(union.buffer(1e5)),
+    ]
+
+    selections = []
+    for geometry in geometries:
+        selected = [s for s in stores if _model_intersects_geometry(s, geometry)]
+        reference = [s for s in stores if _reference_intersects(s, geometry)]
+        assert selected == reference
+        selections.append(selected)
+    # The geometries select different subsets, including all models and some.
+    assert selections[0] == stores
+    assert any(0 < len(s) < len(stores) for s in selections)
+
+
+def _without_geometry(mesh: xr.Dataset) -> xr.Dataset:
+    mesh = mesh.copy()
+    del mesh.attrs["geometry"]
+    return mesh
+
+
+@pytest.mark.filterwarnings("ignore:Failed to open Zarr store with consolidated")
+@pytest.mark.parametrize("geometry", [True, False])
+@pytest.mark.parametrize(
+    "layout",
+    ["v3", "v3-unconsolidated", "v2", "v2-unconsolidated", "netcdf"],
+)
+def test_footprint_read_matches_xarray(
+    tmp_path: Path, layout: str, geometry: bool
+) -> None:
+    """The footprint read agrees with xarray's attrs for each store layout."""
+    mesh = _mesh()
+    assert "geometry" in mesh.attrs
+    if not geometry:
+        mesh = _without_geometry(mesh)
+    if layout == "netcdf":
+        # netCDF can't store a None attribute, such as an unset transform.
+        mesh.attrs = {k: v for k, v in mesh.attrs.items() if v is not None}
+        path = tmp_path / "mesh.nc"
+        mesh.to_netcdf(path, engine="h5netcdf")
+    else:
+        path = tmp_path / "mesh.zarr"
+        zarr_format = 2 if layout.startswith("v2") else 3
+        mesh.to_zarr(
+            path,
+            encoding=mesh_encoding(mesh) if zarr_format == 3 else None,
+            zarr_format=zarr_format,
+            consolidated=not layout.endswith("unconsolidated"),
+        )
+
+    with xr.open_dataset(path) as dataset:
+        expected = dataset.attrs.get("geometry")
+    footprint = read_mesh_geometry(path)
+    if expected is None:
+        assert footprint is None
+    else:
+        assert shapely.equals_exact(footprint, shapely.from_wkb(expected), 0.0)
+        assert footprint == shapely.box(0.0, 0.0, SIDE, SIDE)
+
+    inside = shapely.box(0.25 * SIDE, 0.25 * SIDE, 0.5 * SIDE, 0.5 * SIDE)
+    outside = shapely.box(2 * SIDE, 2 * SIDE, 3 * SIDE, 3 * SIDE)
+    for region in (inside, outside):
+        assert _model_intersects_geometry(path, region) == _reference_intersects(
+            path, region
+        )
+
+
+def test_footprint_that_is_not_wkb_raises(tmp_path: Path) -> None:
+    """A geometry attribute that isn't WKB is an error, as it was before."""
+    mesh = _mesh()
+    mesh.attrs["geometry"] = "not wkb"
+    path = tmp_path / "mesh.zarr"
+    mesh.to_zarr(path, encoding=mesh_encoding(mesh))
+    region = shapely.box(0.0, 0.0, SIDE, SIDE)
+    with pytest.raises(shapely.errors.ShapelyError):
+        _reference_intersects(path, region)
+    with pytest.raises(shapely.errors.ShapelyError):
+        _model_intersects_geometry(path, region)
