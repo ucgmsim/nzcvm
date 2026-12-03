@@ -1,4 +1,5 @@
-use crate::compact_bvh::{CompactBvh, Hint};
+use crate::compact_bvh::CompactBvh;
+use crate::hint::Hint;
 use crate::model::{AnyField, Field, Interpolated};
 use crate::quality::Quality;
 use crate::real::Real;
@@ -102,7 +103,7 @@ impl TetMesh {
             .transform
             .map_or(point, |aff| aff.transform_point(&point));
         match hint {
-            Some(hint) => self.bvh.locate_hinted(&self.simplices, local, hint),
+            Some(hint) => hint.locate(&self.bvh, &self.simplices, local),
             None => self.bvh.locate(&self.simplices, local),
         }
     }
@@ -693,6 +694,7 @@ mod tests {
 
     mod hint {
         use super::*;
+        use crate::hint::MAX_LEVEL;
         use nalgebra::{Matrix4, Rotation3};
         use proptest::prelude::*;
 
@@ -941,6 +943,33 @@ mod tests {
                 bits(mesh.locate(near, None))
             );
             assert_eq!(hint.hits(), before + 1);
+        }
+
+        /// Points in no order rarely pay for a hint: it is recorded at
+        /// fewer and fewer misses in a row, and each answer is the plain
+        /// one.
+        #[test]
+        fn test_scattered_points_back_off() {
+            let n = 12;
+            let Built(mesh, _) = grid([n; 3], [1.0; 3], &[[0.0; 3]]).unwrap();
+            let mut hint = Hint::default();
+            let mut state = 1u64;
+            let mut coordinate = || {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 40) as Real / (1u64 << 24) as Real * (n - 1) as Real
+            };
+            for _ in 0..40_000 {
+                let p = Point3::new(coordinate(), coordinate(), coordinate());
+                assert_eq!(
+                    bits(mesh.locate(p, Some(&mut hint))),
+                    bits(mesh.locate(p, None))
+                );
+            }
+            // A rare chance hit lowers the level by one.
+            assert!(hint.level() >= MAX_LEVEL - 1, "level {}", hint.level());
+            assert!(hint.hits() < 100, "{} hits", hint.hits());
         }
     }
 }

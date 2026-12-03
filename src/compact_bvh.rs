@@ -268,68 +268,14 @@ impl CompactBvh {
         self.descend(simplices, point, &mut NoRecord)
     }
 
-    /// The first simplex containing `point` and the point's barycentric
-    /// coordinates in it, as [`locate`] finds them, bit for bit, whatever
-    /// `hint` holds; but found without descending the tree when `point` is
-    /// close enough to a point that recorded `hint`. See [`Hint`]. The hint
-    /// must have been recorded on this tree.
-    ///
-    /// [`locate`]: Self::locate
-    pub fn locate_hinted(
-        &self,
-        simplices: &[Simplex],
-        point: Point3<Real>,
-        hint: &mut Hint,
-    ) -> Option<(usize, Point4<Real>)> {
-        if hint.region.contains(&point) {
-            // Leaves past those the descent scanned are empty.
-            if let Some(found) = hint
-                .leaves
-                .iter()
-                .find_map(|&leaf| scan(simplices, leaf, &point))
-            {
-                #[cfg(test)]
-                {
-                    hint.hits += 1;
-                }
-                hint.misses = 0;
-                hint.recorded = false;
-                hint.level = hint.level.saturating_sub(1);
-                return Some(found);
-            }
-        }
-        // Recording costs about half a descent. Points in no order would
-        // pay it at every miss and never use the hint, so in a run of
-        // misses the hint is recorded at every `2^level`-th, `level` rising
-        // with each recorded hint the next point can't use and falling
-        // with each hit. It starts at `START_LEVEL`, so a batch of a few
-        // points records nothing.
-        let misses = hint.misses.wrapping_add(1);
-        let record = misses & ((1 << hint.level) - 1) == 0;
-        let found = if record {
-            self.locate_recording(simplices, point, hint)
-        } else {
-            self.locate(simplices, point)
-        };
-        // A point outside the mesh says nothing of the order.
-        if found.is_some() {
-            if hint.recorded {
-                hint.level = (hint.level + 1).min(MAX_LEVEL);
-            }
-            hint.misses = misses;
-            hint.recorded = record;
-        }
-        found
-    }
-
-    /// [`locate`](Self::locate), the same descent, setting `hint` to how it
-    /// went if it finds a simplex.
+    /// [`locate`](Self::locate), the same descent, setting `recorded` to
+    /// how it went if it finds a simplex, and leaving it as it was if not.
     #[inline(never)]
-    fn locate_recording(
+    pub fn locate_recording(
         &self,
         simplices: &[Simplex],
         point: Point3<Real>,
-        hint: &mut Hint,
+        recorded: &mut Recorded,
     ) -> Option<(usize, Point4<Real>)> {
         let mut recording = Recording {
             region: Aabb::infinite(),
@@ -344,7 +290,7 @@ impl CompactBvh {
             leaves,
             scanned,
         } = recording;
-        hint.region = Aabb::empty();
+        *recorded = Recorded::default();
         if scanned > MAX_LEAVES {
             return Some(found);
         }
@@ -355,8 +301,7 @@ impl CompactBvh {
                 return Some(found);
             }
         }
-        hint.region = region;
-        hint.leaves = leaves;
+        *recorded = Recorded { region, leaves };
         Some(found)
     }
 
@@ -413,24 +358,17 @@ impl CompactBvh {
     }
 }
 
-/// Most leaves a [`Hint`] holds.
+/// Most leaves a [`Recorded`] holds.
 const MAX_LEAVES: usize = 6;
 
-/// In a run of misses, [`CompactBvh::locate_hinted`] records a hint at
-/// least every `2^MAX_LEVEL`-th.
-const MAX_LEVEL: u8 = 12;
-
-/// A new [`Hint`] is first recorded at the `2^START_LEVEL`-th miss.
-pub(crate) const START_LEVEL: u8 = 4;
-
-/// How [`CompactBvh::locate_hinted`] last descended the tree, so that the
+/// How [`CompactBvh::locate_recording`] last descended the tree, so that the
 /// next point need not if the descent would go the same way.
 ///
 /// The descent ([`CompactBvh::descend`]) is deterministic: its course is
 /// decided by its box tests and its scans of leaves alone.
 ///
-/// A hint holds the leaves one descent scanned, in order, and `region`, a
-/// box around its point inside every box it tested that held the point and
+/// It holds the leaves one descent scanned, in order, and `region`, a box
+/// around its point inside every box it tested that held the point and
 /// strictly outside every box that did not (outside by at least a float
 /// step, cut along whichever axis keeps most of the region). For any point
 /// in `region` each of those box tests comes out the same, so its descent
@@ -440,48 +378,48 @@ pub(crate) const START_LEVEL: u8 = 4;
 /// coordinates, computed the same way. If none does, the descent goes on
 /// past the recorded ones and must be run.
 ///
-/// The result therefore never depends on the hint, only the cost: a point
-/// in the region pays a box test and a scan of a few simplices instead of
-/// a descent through some twenty levels. Consecutive points of a grid
-/// column or along a fault usually fall in the region the point before
-/// recorded; a point exactly on a mesh face or vertex is held by the boxes
-/// on both sides of it, so its region is flat there and the next point,
-/// off the face, misses.
+/// The answer [`Recorded::locate`] gives therefore never differs from the
+/// descent's, it only costs less: a point in the region pays a box test and
+/// a scan of a few simplices instead of a descent through some twenty
+/// levels. Consecutive points of a grid column or along a fault usually
+/// fall in the region the point before recorded; a point exactly on a mesh
+/// face or vertex is held by the boxes on both sides of it, so its region
+/// is flat there and the next point, off the face, misses.
 #[derive(Clone, Copy, Debug)]
-pub struct Hint {
+pub struct Recorded {
     region: Aabb<Real, 3>,
     /// Unused entries are empty.
     leaves: [LeafRange; MAX_LEAVES],
-    /// Points located since the last found through the hint.
-    misses: u32,
-    /// Whether the last of them recorded the hint.
-    recorded: bool,
-    /// See [`CompactBvh::locate_hinted`].
-    level: u8,
-    #[cfg(test)]
-    hits: u64,
 }
 
-impl Default for Hint {
-    /// A hint no point is in.
+impl Default for Recorded {
+    /// A record no point is in.
     fn default() -> Self {
         Self {
             region: Aabb::empty(),
             leaves: [LeafRange { start: 0, count: 0 }; MAX_LEAVES],
-            misses: 0,
-            recorded: false,
-            level: START_LEVEL,
-            #[cfg(test)]
-            hits: 0,
         }
     }
 }
 
-#[cfg(test)]
-impl Hint {
-    /// How many points were found through the hint.
-    pub fn hits(&self) -> u64 {
-        self.hits
+impl Recorded {
+    /// What [`CompactBvh::locate`] gives for `point`, bit for bit, if `point`
+    /// is in the region and one of the recorded leaves holds it; `None`,
+    /// which says nothing, if not. `simplices` must be those of the tree
+    /// this was recorded on.
+    #[inline]
+    pub fn locate(
+        &self,
+        simplices: &[Simplex],
+        point: &Point3<Real>,
+    ) -> Option<(usize, Point4<Real>)> {
+        if !self.region.contains(point) {
+            return None;
+        }
+        // Leaves past those the descent scanned are empty.
+        self.leaves
+            .iter()
+            .find_map(|&leaf| scan(simplices, leaf, point))
     }
 }
 
@@ -562,7 +500,7 @@ impl Recorder<'_> for NoRecord {
     fn leaf(&mut self, _: LeafRange) {}
 }
 
-/// What [`CompactBvh::locate_recording`] makes a [`Hint`] of.
+/// What [`CompactBvh::locate_recording`] makes a [`Recorded`] of.
 struct Recording<'a> {
     /// Inside every box found to hold the point.
     region: Aabb<Real, 3>,
@@ -575,7 +513,7 @@ struct Recording<'a> {
 }
 
 impl Recording<'_> {
-    /// Past `MAX_LEAVES` leaves the hint is dropped, so there is nothing
+    /// Past `MAX_LEAVES` leaves the record is dropped, so there is nothing
     /// more to collect.
     fn collecting(&self) -> bool {
         self.scanned <= MAX_LEAVES
@@ -606,8 +544,6 @@ impl<'a> Recorder<'a> for Recording<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::MeshModel;
-    use crate::quality::Quality;
     use proptest::prelude::*;
 
     fn aabb() -> impl Strategy<Value = Aabb<Real, 3>> {
@@ -643,59 +579,5 @@ mod tests {
             // Inside the region it was cut from.
             prop_assert!(region.min <= cut_region.min && cut_region.max <= region.max);
         }
-    }
-
-    /// Points in no order rarely pay for a hint: the hint is recorded at
-    /// fewer and fewer misses in a row, down to one in `2^MAX_LEVEL`, and
-    /// each answer is the plain one.
-    #[test]
-    fn test_scattered_points_back_off() {
-        let n = 12;
-        let vertices = (0..n * n * n)
-            .map(|idx| {
-                Point3::new(
-                    (idx / (n * n)) as Real,
-                    ((idx / n) % n) as Real,
-                    (idx % n) as Real,
-                )
-            })
-            .collect();
-        let quality = Quality {
-            rho: 1.0,
-            vp: 1.0,
-            vs: 1.0,
-            qp: 1.0,
-            qs: 1.0,
-            alpha: 1.0,
-        };
-        let model = MeshModel::curvilinear_mesh(
-            vertices,
-            vec![quality; n * n * n],
-            (n, n, n),
-            |i, j, k| k + j * n + i * n * n,
-        )
-        .unwrap();
-        let mesh = model.mesh();
-        let mut hint = Hint::default();
-        let mut state = 1u64;
-        let mut coordinate = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 40) as Real / (1u64 << 24) as Real * (n - 1) as Real
-        };
-        for _ in 0..40_000 {
-            let p = Point3::new(coordinate(), coordinate(), coordinate());
-            let plain = mesh
-                .locate(p, None)
-                .map(|(s, b)| (s, b.coords.map(Real::to_bits)));
-            let hinted = mesh
-                .locate(p, Some(&mut hint))
-                .map(|(s, b)| (s, b.coords.map(Real::to_bits)));
-            assert_eq!(hinted, plain);
-        }
-        // A rare chance hit lowers the level by one.
-        assert!(hint.level >= MAX_LEVEL - 1, "level {}", hint.level);
-        assert!(hint.hits() < 100, "{} hits", hint.hits());
     }
 }

@@ -7,7 +7,7 @@ use deepsize::{Context, DeepSizeOf};
 use serde::Serialize;
 use smallvec::{SmallVec, smallvec};
 
-use crate::compact_bvh::Hint;
+use crate::hint::Hint;
 use crate::mesh::MeshModel;
 use crate::model::AnyField;
 use crate::quality::Quality;
@@ -397,7 +397,7 @@ mod tests {
     use nalgebra::{Point3, Point4};
     use proptest::prelude::*;
 
-    use crate::compact_bvh::START_LEVEL;
+    use crate::hint::START_LEVEL;
     use crate::mesh::MeshModel;
     use crate::model::{Constant, Interpolated};
     use crate::quality::Quality;

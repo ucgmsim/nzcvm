@@ -4,6 +4,7 @@ pub mod blend;
 pub mod coastline;
 pub mod compact_bvh;
 pub mod grid;
+pub mod hint;
 pub mod mesh;
 pub mod model;
 pub mod model_tree;

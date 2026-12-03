@@ -9,7 +9,7 @@
 //! not, and [`query_into`] visits those in Morton (Z-order) order instead,
 //! writing each result to its own row. Consecutive queries that land in the
 //! same simplex of a model's mesh, or close by, also skip most of the
-//! mesh's BVH: see [`Hint`](crate::compact_bvh::Hint).
+//! mesh's BVH: see [`Hint`](crate::hint::Hint).
 
 use nalgebra::Point4;
 use ndarray::{ArrayView1, ArrayViewMut2};
