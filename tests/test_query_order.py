@@ -11,16 +11,11 @@ settings agree.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
-from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
-from nzcvm.config.layers.query import QueryLayerConfig
-from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.models.model import ModelTree
-from nzcvm.models.surface import Surface
+from tests.conftest import SyntheticModels, prefilled_rows, query_many
 
 #: Enough points for the automatic order to sort scattered ones.
 N = 20_000
@@ -28,18 +23,11 @@ N = 20_000
 
 @pytest.fixture(scope="module")
 def tree_and_points(
-    synthetic_config: VelocityModelConfig,
+    synthetic_models: SyntheticModels,
 ) -> tuple[ModelTree, list[np.ndarray]]:
     """The synthetic tree, and *N* points in grid order (k varying first) over and
     beyond its footprint, some not finite."""
-    query = next(
-        layer
-        for layer in synthetic_config.layers
-        if isinstance(layer, QueryLayerConfig)
-    )
-    models = Path(query.model_path)
-    tree = ModelTree.load_models(sorted(models.glob("*.zarr")))
-    dem = Surface.load(models.parent / "dem.zarr")
+    tree, dem = synthetic_models.tree, synthetic_models.dem
 
     (x_min, y_min, _), (x_max, y_max, _) = tree.inner.aabb()
     # 40 × 50 columns of 10 levels, reaching past the models on every side.
@@ -59,31 +47,21 @@ def tree_and_points(
     return tree, [x, y, z, depth]
 
 
-def _query(tree: ModelTree, coords: list[np.ndarray], sort: bool | None) -> np.ndarray:
-    """``query_many`` into a buffer whose rows start distinct, so a row a
-    miss leaves untouched shows where it went."""
-    n = coords[0].size
-    out = -np.arange(n * 6, dtype=np.float32).reshape(n, 6) - 0.25
-    params = _nzcvm.QueryParams(0, 255, sort)
-    tree.inner.query_many(out, _nzcvm.QueryCoordinates(*coords), params)
-    return out
-
-
 @pytest.mark.parametrize("sort", [None, True, False])
 def test_shuffled_points_give_shuffled_rows(
     tree_and_points: tuple[ModelTree, list[np.ndarray]], sort: bool | None
 ) -> None:
     tree, coords = tree_and_points
-    given = _query(tree, coords, sort)
+    given = query_many(tree, coords, sort)
     # Some points hit and some miss.
     assert 0.1 < (given[:, 5] > 0).mean() < 0.9
 
     order = np.random.default_rng(1).permutation(N)
-    shuffled = _query(tree, [c[order] for c in coords], sort)
+    shuffled = query_many(tree, [c[order] for c in coords], sort)
     # A missed row keeps the starting values of the row it's in, which
     # don't move with the points: expect the hit rows shuffled, and the
     # missed rows as they started.
-    start = -np.arange(N * 6, dtype=np.float32).reshape(N, 6) - 0.25
+    start = prefilled_rows(N)
     hit = (given != start).any(axis=1)
     expected = np.where(hit[order, np.newaxis], given[order], start)
     assert shuffled.tobytes() == expected.tobytes()
@@ -95,9 +73,9 @@ def test_every_order_writes_the_same_bytes(
     tree, coords = tree_and_points
     scattered = [c[np.random.default_rng(2).permutation(N)] for c in coords]
     for points in (coords, scattered):
-        given = _query(tree, points, False)
-        assert _query(tree, points, True).tobytes() == given.tobytes()
-        assert _query(tree, points, None).tobytes() == given.tobytes()
+        given = query_many(tree, points, False)
+        assert query_many(tree, points, True).tobytes() == given.tobytes()
+        assert query_many(tree, points, None).tobytes() == given.tobytes()
 
 
 def test_query_many_raw_is_unchanged_by_shuffling(

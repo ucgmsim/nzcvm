@@ -16,9 +16,12 @@ from typer.testing import CliRunner
 
 from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
 from nzcvm.config.layers.core import LayerConfig
+from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.layers.core import Layer
+from nzcvm.models.model import ModelTree
+from nzcvm.models.surface import Surface
 from nzcvm.qualities import Qualities, QualitiesSchema
 from nzcvm.query import ModelRange
 from nzcvm.scripts.nzcvm_cli import app
@@ -226,6 +229,49 @@ def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelC
     path = root / "synthetic.toml"
     path.write_text(text)
     return VelocityModelConfig.read_config(path)
+
+
+@dataclass(frozen=True)
+class SyntheticModels:
+    """The synthetic root's models, loaded as the query layer loads them."""
+
+    #: The directory of the models.
+    path: Path
+    tree: ModelTree
+    #: The topography the models follow.
+    dem: Surface
+
+
+@pytest.fixture(scope="session")
+def synthetic_models(synthetic_config: VelocityModelConfig) -> SyntheticModels:
+    """The model tree and DEM of ``synthetic_config``'s query layer."""
+    query = next(
+        layer
+        for layer in synthetic_config.layers
+        if isinstance(layer, QueryLayerConfig)
+    )
+    path = Path(query.model_path)
+    return SyntheticModels(
+        path=path,
+        tree=ModelTree.load_models(sorted(path.glob("*.zarr"))),
+        dem=Surface.load(path.parent / "dem.zarr"),
+    )
+
+
+def prefilled_rows(n: int, first: int = 0) -> np.ndarray:
+    """Rows *first* to *first + n* of a ``query_many`` buffer whose rows
+    start distinct, so a row a miss leaves untouched shows where it went."""
+    return -np.arange(first * 6, (first + n) * 6, dtype=np.float32).reshape(n, 6) - 0.25
+
+
+def query_many(
+    tree: ModelTree, coords: list[np.ndarray], sort: bool | None, first: int = 0
+) -> np.ndarray:
+    """``query_many`` over all priorities into ``prefilled_rows``."""
+    out = prefilled_rows(coords[0].size, first)
+    params = _nzcvm.QueryParams(0, 255, sort)
+    tree.inner.query_many(out, _nzcvm.QueryCoordinates(*coords), params)
+    return out
 
 
 @pytest.fixture(scope="session")
