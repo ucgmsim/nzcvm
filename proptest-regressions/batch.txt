@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dbad1f819fd54c8cd4047595d4961e3c86969ba5668f3be9b3c888b3b34966cb # shrinks to batch = Batch { x: [0.0, -10.247025, 0.0, 0.0, 5.7577286], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1, y: [0.0, 0.0, 0.0, 0.0, 0.0], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1, z: [0.0, -4.907091, 0.0, 24.783485, 9.959664], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1, depth: [0.0, 0.0, 0.0, 0.0, 0.0], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1 }, bits = 1
+cc 87b91163e25f377b90180bc9a50b68070f6fe05828948a88c8d3daa15a1f22c8 # shrinks to batch = Batch { x: [0.0, 6.14167775724294, 0.0, 3.2951243989510832, -15.19904606612119], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1, y: [-18.789243263057408, 6.276594761842536, 28.833682527966165, 8.0, 0.0], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1, z: [0.0, 0.0, 0.0, 0.0, 0.0], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1, depth: [0.0, 0.0, 0.0, 0.0, 0.0], shape=[5], strides=[1], layout=CFcf (0xf), const ndim=1 }, bits = 6
