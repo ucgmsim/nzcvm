@@ -103,7 +103,7 @@ impl TetMesh {
             .map_or(point, |aff| aff.transform_point(&point));
         match hint {
             Some(hint) => self.bvh.locate_hinted(&self.simplices, local, hint),
-            None => self.bvh.containing_simplices(&self.simplices, local).next(),
+            None => self.bvh.locate(&self.simplices, local),
         }
     }
 
@@ -634,12 +634,7 @@ mod tests {
                         yi as Real * 0.45 - 0.5,
                         zi as Real * 0.45 - 0.5,
                     );
-                    let via_bvh = mesh
-                        .mesh
-                        .bvh
-                        .containing_simplices(&mesh.mesh.simplices, p)
-                        .next()
-                        .is_some();
+                    let via_bvh = mesh.mesh.bvh.locate(&mesh.mesh.simplices, p).is_some();
                     let exhaustive = mesh.mesh.simplices.iter().any(|s| s.contains(&p));
                     assert_eq!(via_bvh, exhaustive, "mismatch at {p:?}");
                     if via_bvh {

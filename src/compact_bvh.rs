@@ -257,34 +257,24 @@ impl CompactBvh {
         )
     }
 
-    /// Iterator over the indices of all simplices that contain `point`, with
-    /// the point's barycentric coordinates in each.
-    pub fn containing_simplices<'a>(
-        &'a self,
-        simplices: &'a [Simplex],
+    /// The first simplex containing `point`, and the point's barycentric
+    /// coordinates in it: see [`Self::descend`] for which is first.
+    #[inline]
+    pub fn locate(
+        &self,
+        simplices: &[Simplex],
         point: Point3<Real>,
-    ) -> ContainingSimplices<'a> {
-        let mut stack = SmallVec::new();
-        if let Some(root) = self.root {
-            stack.push(root);
-        }
-        ContainingSimplices {
-            nodes: &self.nodes,
-            simplices,
-            point,
-            stack,
-            cursor: 0,
-            end: 0,
-        }
+    ) -> Option<(usize, Point4<Real>)> {
+        self.descend(simplices, point, &mut NoRecord)
     }
 
     /// The first simplex containing `point` and the point's barycentric
-    /// coordinates in it, as [`containing_simplices`] finds them, bit for
-    /// bit, whatever `hint` holds; but found without descending the tree
-    /// when `point` is close enough to a point that recorded `hint`. See
-    /// [`Hint`]. The hint must have been recorded on this tree.
+    /// coordinates in it, as [`locate`] finds them, bit for bit, whatever
+    /// `hint` holds; but found without descending the tree when `point` is
+    /// close enough to a point that recorded `hint`. See [`Hint`]. The hint
+    /// must have been recorded on this tree.
     ///
-    /// [`containing_simplices`]: Self::containing_simplices
+    /// [`locate`]: Self::locate
     pub fn locate_hinted(
         &self,
         simplices: &[Simplex],
@@ -293,19 +283,19 @@ impl CompactBvh {
     ) -> Option<(usize, Point4<Real>)> {
         if hint.region.contains(&point) {
             // Leaves past those the descent scanned are empty.
-            for leaf in &hint.leaves {
-                for i in leaf.start..leaf.end() {
-                    if let Some(bary) = simplices[i as usize].locate(&point) {
-                        #[cfg(test)]
-                        {
-                            hint.hits += 1;
-                        }
-                        hint.misses = 0;
-                        hint.recorded = false;
-                        hint.level = hint.level.saturating_sub(1);
-                        return Some((i as usize, bary));
-                    }
+            if let Some(found) = hint
+                .leaves
+                .iter()
+                .find_map(|&leaf| scan(simplices, leaf, &point))
+            {
+                #[cfg(test)]
+                {
+                    hint.hits += 1;
                 }
+                hint.misses = 0;
+                hint.recorded = false;
+                hint.level = hint.level.saturating_sub(1);
+                return Some(found);
             }
         }
         // Recording costs about half a descent. Points in no order would
@@ -319,7 +309,7 @@ impl CompactBvh {
         let found = if record {
             self.locate_recording(simplices, point, hint)
         } else {
-            self.containing_simplices(simplices, point).next()
+            self.locate(simplices, point)
         };
         // A point outside the mesh says nothing of the order.
         if found.is_some() {
@@ -332,8 +322,8 @@ impl CompactBvh {
         found
     }
 
-    /// [`containing_simplices`](Self::containing_simplices)`.next()`, the
-    /// same descent, setting `hint` to how it went if it finds a simplex.
+    /// [`locate`](Self::locate), the same descent, setting `hint` to how it
+    /// went if it finds a simplex.
     #[inline(never)]
     fn locate_recording(
         &self,
@@ -341,47 +331,19 @@ impl CompactBvh {
         point: Point3<Real>,
         hint: &mut Hint,
     ) -> Option<(usize, Point4<Real>)> {
-        let mut found = None;
-        // Inside every box found to hold the point.
-        let mut region = Aabb::infinite();
-        // The boxes found not to.
-        let mut outside: SmallVec<[&Aabb<Real, 3>; 64]> = SmallVec::new();
-        let mut leaves = [LeafRange { start: 0, count: 0 }; MAX_LEAVES];
-        let mut scanned = 0;
-        let mut stack: SmallVec<[ChildSlot; STACK_CAPACITY]> = SmallVec::new();
-        stack.extend(self.root);
-        'descent: while let Some(slot) = stack.pop() {
-            match slot.unpack() {
-                Child::Leaf(range) => {
-                    if let Some(leaf) = leaves.get_mut(scanned) {
-                        *leaf = range;
-                    }
-                    scanned += 1;
-                    for i in range.start..range.end() {
-                        if let Some(bary) = simplices[i as usize].locate(&point) {
-                            found = Some((i as usize, bary));
-                            break 'descent;
-                        }
-                    }
-                }
-                Child::Node(index) => {
-                    let node = &self.nodes[index as usize];
-                    if node.left.aabb.contains(&point) {
-                        region = intersection(&region, &node.left.aabb);
-                        stack.push(node.left.slot);
-                    } else {
-                        outside.push(&node.left.aabb);
-                    }
-                    if node.right.aabb.contains(&point) {
-                        region = intersection(&region, &node.right.aabb);
-                        stack.push(node.right.slot);
-                    } else {
-                        outside.push(&node.right.aabb);
-                    }
-                }
-            }
-        }
-        let found = found?;
+        let mut recording = Recording {
+            region: Aabb::infinite(),
+            outside: SmallVec::new(),
+            leaves: [LeafRange { start: 0, count: 0 }; MAX_LEAVES],
+            scanned: 0,
+        };
+        let found = self.descend(simplices, point, &mut recording)?;
+        let Recording {
+            mut region,
+            outside,
+            leaves,
+            scanned,
+        } = recording;
         hint.region = Aabb::empty();
         if scanned > MAX_LEAVES {
             return Some(found);
@@ -396,6 +358,44 @@ impl CompactBvh {
         hint.region = region;
         hint.leaves = leaves;
         Some(found)
+    }
+
+    /// The descent every lookup makes, telling `recorder` how it goes. It
+    /// pops the root, then repeatedly pops a slot: for a node it tests the
+    /// boxes of both children against `point` and pushes, left then right,
+    /// those that hold it; for a leaf it scans the simplices in index order
+    /// and stops at the first that contains `point`.
+    #[inline(always)]
+    fn descend<'a, R: Recorder<'a>>(
+        &'a self,
+        simplices: &[Simplex],
+        point: Point3<Real>,
+        recorder: &mut R,
+    ) -> Option<(usize, Point4<Real>)> {
+        let mut stack: SmallVec<[ChildSlot; STACK_CAPACITY]> = SmallVec::new();
+        stack.extend(self.root);
+        while let Some(slot) = stack.pop() {
+            match slot.unpack() {
+                Child::Leaf(range) => {
+                    recorder.leaf(range);
+                    if let Some(found) = scan(simplices, range, &point) {
+                        return Some(found);
+                    }
+                }
+                Child::Node(index) => {
+                    let node = &self.nodes[index as usize];
+                    for child in [&node.left, &node.right] {
+                        if child.aabb.contains(&point) {
+                            recorder.held(&child.aabb);
+                            stack.push(child.slot);
+                        } else {
+                            recorder.missed(&child.aabb);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Maximum depth of the tree (0 when the root is a single leaf).
@@ -426,11 +426,8 @@ pub(crate) const START_LEVEL: u8 = 4;
 /// How [`CompactBvh::locate_hinted`] last descended the tree, so that the
 /// next point need not if the descent would go the same way.
 ///
-/// The descent is deterministic: it pops the root, then repeatedly pops a
-/// slot; for a node it tests the boxes of both children against the point
-/// and pushes, left then right, those that hold it, and it scans a leaf's
-/// simplices in order, stopping at the first that contains the point. Its
-/// course is decided by those tests and those scans alone.
+/// The descent ([`CompactBvh::descend`]) is deterministic: its course is
+/// decided by its box tests and its scans of leaves alone.
 ///
 /// A hint holds the leaves one descent scanned, in order, and `region`, a
 /// box around its point inside every box it tested that held the point and
@@ -528,45 +525,81 @@ fn cut(safe: &mut Aabb<Real, 3>, other: &Aabb<Real, 3>, point: &Point3<Real>) ->
     true
 }
 
-/// See [`CompactBvh::containing_simplices`].
-pub struct ContainingSimplices<'a> {
-    nodes: &'a [CompactNode],
-    simplices: &'a [Simplex],
-    point: Point3<Real>,
-    stack: SmallVec<[ChildSlot; STACK_CAPACITY]>,
-    /// Range of the leaf currently being scanned.
-    cursor: u32,
-    end: u32,
+/// The first simplex of `leaf` that contains `point`, and the point's
+/// barycentric coordinates in it.
+#[inline(always)]
+fn scan(
+    simplices: &[Simplex],
+    leaf: LeafRange,
+    point: &Point3<Real>,
+) -> Option<(usize, Point4<Real>)> {
+    (leaf.start..leaf.end()).find_map(|i| {
+        simplices[i as usize]
+            .locate(point)
+            .map(|bary| (i as usize, bary))
+    })
 }
 
-impl Iterator for ContainingSimplices<'_> {
-    type Item = (usize, Point4<Real>);
+/// What [`CompactBvh::descend`] tells of its course.
+trait Recorder<'a> {
+    /// A child's box held the point.
+    fn held(&mut self, aabb: &'a Aabb<Real, 3>);
+    /// A child's box did not hold the point.
+    fn missed(&mut self, aabb: &'a Aabb<Real, 3>);
+    /// The leaf is about to be scanned.
+    fn leaf(&mut self, range: LeafRange);
+}
 
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            while self.cursor < self.end {
-                let i = self.cursor as usize;
-                self.cursor += 1;
-                if let Some(bary) = self.simplices[i].locate(&self.point) {
-                    return Some((i, bary));
-                }
-            }
-            match self.stack.pop()?.unpack() {
-                Child::Leaf(range) => {
-                    self.cursor = range.start;
-                    self.end = range.end();
-                }
-                Child::Node(index) => {
-                    let node = &self.nodes[index as usize];
-                    if node.left.aabb.contains(&self.point) {
-                        self.stack.push(node.left.slot);
-                    }
-                    if node.right.aabb.contains(&self.point) {
-                        self.stack.push(node.right.slot);
-                    }
-                }
-            }
+/// Records nothing: the plain lookup.
+struct NoRecord;
+
+impl Recorder<'_> for NoRecord {
+    #[inline(always)]
+    fn held(&mut self, _: &Aabb<Real, 3>) {}
+    #[inline(always)]
+    fn missed(&mut self, _: &Aabb<Real, 3>) {}
+    #[inline(always)]
+    fn leaf(&mut self, _: LeafRange) {}
+}
+
+/// What [`CompactBvh::locate_recording`] makes a [`Hint`] of.
+struct Recording<'a> {
+    /// Inside every box found to hold the point.
+    region: Aabb<Real, 3>,
+    /// The boxes found not to.
+    outside: SmallVec<[&'a Aabb<Real, 3>; 64]>,
+    /// The first leaves scanned, in order.
+    leaves: [LeafRange; MAX_LEAVES],
+    /// How many leaves were scanned.
+    scanned: usize,
+}
+
+impl Recording<'_> {
+    /// Past `MAX_LEAVES` leaves the hint is dropped, so there is nothing
+    /// more to collect.
+    fn collecting(&self) -> bool {
+        self.scanned <= MAX_LEAVES
+    }
+}
+
+impl<'a> Recorder<'a> for Recording<'a> {
+    fn held(&mut self, aabb: &'a Aabb<Real, 3>) {
+        if self.collecting() {
+            self.region = intersection(&self.region, aabb);
         }
+    }
+
+    fn missed(&mut self, aabb: &'a Aabb<Real, 3>) {
+        if self.collecting() {
+            self.outside.push(aabb);
+        }
+    }
+
+    fn leaf(&mut self, range: LeafRange) {
+        if let Some(leaf) = self.leaves.get_mut(self.scanned) {
+            *leaf = range;
+        }
+        self.scanned = self.scanned.saturating_add(1);
     }
 }
 
