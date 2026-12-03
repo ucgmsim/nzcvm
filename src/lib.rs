@@ -6,6 +6,7 @@ pub mod grid;
 pub mod mesh;
 pub mod model;
 pub mod model_tree;
+pub mod morton;
 pub mod quality;
 pub mod query;
 pub mod real;
@@ -21,6 +22,7 @@ mod nzcvm {
     use crate::mesh::MeshModel;
     use crate::model::{AnyField, DepthProfile, Interpolated, Profiled};
     use crate::model_tree::{ModelTree, TreeModel, Vertical};
+    use crate::morton;
     use crate::quality::Quality;
     use crate::query::Query;
     use crate::real::Real;
@@ -644,6 +646,46 @@ mod nzcvm {
         Ok(out.into_pyarray(py))
     }
 
+    /// Morton (Z-order) codes of integer cells.
+    ///
+    /// Bit ``b`` of ``a[i]`` goes to bit ``3b`` of code ``i``, of ``b[i]`` to
+    /// ``3b + 1`` and of ``c[i]`` to ``3b + 2``. Only the low 21 bits of each
+    /// coordinate count. See [`crate::morton::encode`].
+    ///
+    /// Parameters
+    /// ----------
+    /// a, b, c :
+    ///     ``(N,)`` uint64 cell coordinates.
+    ///
+    /// Returns
+    /// -------
+    /// numpy.ndarray
+    ///     ``(N,)`` uint64 codes, each below ``2**63``.
+    #[pyfunction]
+    pub fn morton_encode<'py>(
+        py: Python<'py>,
+        a: PyReadonlyArray1<u64>,
+        b: PyReadonlyArray1<u64>,
+        c: PyReadonlyArray1<u64>,
+    ) -> PyResult<Bound<'py, PyArray1<u64>>> {
+        let (a, b, c) = (a.as_array(), b.as_array(), c.as_array());
+        if b.len() != a.len() || c.len() != a.len() {
+            return Err(PyValueError::new_err(format!(
+                "a, b, c must have the same length; got a={}, b={}, c={}",
+                a.len(),
+                b.len(),
+                c.len(),
+            )));
+        }
+        let mut codes = Array1::<u64>::zeros(a.len());
+        py.detach(|| {
+            azip!((code in &mut codes, &a in &a, &b in &b, &c in &c) {
+                *code = morton::encode([a, b, c]);
+            });
+        });
+        Ok(codes.into_pyarray(py))
+    }
+
     /// A structured grid of Cartesian nodes, interpolated bilinearly.
     ///
     /// See [`crate::grid::StructuredGrid`].
@@ -876,6 +918,7 @@ mod nzcvm {
         m.add_function(wrap_pyfunction!(coastline, m)?)?;
         m.add_function(wrap_pyfunction!(model_tree, m)?)?;
         m.add_function(wrap_pyfunction!(blend_many, m)?)?;
+        m.add_function(wrap_pyfunction!(morton_encode, m)?)?;
         m.add_class::<PyStructuredGrid>()?;
         m.add_function(wrap_pyfunction!(structured_grid, m)?)?;
         m.add_function(wrap_pyfunction!(adaptive_tin, m)?)?;
