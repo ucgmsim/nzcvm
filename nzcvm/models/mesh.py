@@ -10,11 +10,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from enum import IntEnum, StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import shapely
 import xarray as xr
+import zarr
 from xarray_dataclasses import AsDataset, Attr, Coord, Data, DataOptions
 from zarr.codecs import Blosc
 
@@ -65,6 +67,44 @@ def _decode_geometry_attr(value: Any) -> Any:
         except shapely.errors.ShapelyError:
             return value
     return value
+
+
+def read_mesh_geometry(path: Path) -> shapely.Geometry | None:
+    """Read the footprint of the mesh stored at `path` without loading the mesh.
+
+    The footprint is the ``geometry`` attribute that
+    :class:`TetrahedralMeshSchema` reads.
+
+    Parameters
+    ----------
+    path :
+        A mesh store written by ``to_zarr``. For any other file this falls back
+        to :func:`xarray.open_dataset`.
+
+    Returns
+    -------
+    shapely.Geometry or None
+        The footprint, or None if the mesh has no ``geometry`` attribute.
+
+    Raises
+    ------
+    shapely.errors.ShapelyError
+        If the attribute isn't WKB.
+    """
+    if path.is_dir():
+        # A zarr store. Reading the root attributes takes one small file, where
+        # xarray would open every array to build a Dataset.
+        value = zarr.open_group(path, mode="r").attrs.get("geometry")
+    else:
+        with xr.open_dataset(path) as dataset:
+            value = dataset.attrs.get("geometry")
+    if value is None:
+        return None
+    geometry = _decode_geometry_attr(value)
+    if isinstance(geometry, shapely.Geometry):
+        return geometry
+    # Not hex WKB. Raw WKB still decodes, and anything else raises.
+    return shapely.from_wkb(value)
 
 
 class TetrahedralMesh(xr.Dataset):
