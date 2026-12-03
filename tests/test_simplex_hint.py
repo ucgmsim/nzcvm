@@ -1,13 +1,12 @@
 """Starting each point's search of a mesh from the point before doesn't change results.
 
 ``ModelTree.query_many`` in Rust remembers, for each model, how its search
-of the mesh went for the point before, and tries that first
-(``QueryParams(hint=True)``, the default). Consecutive points of a grid
-column, as ``nzcvm generate`` passes a chunk (k varying first), mostly land
-in the tetrahedron, or the BVH leaf, of the point before. These tests check on
-the synthetic models that the results are the same byte for byte: columns
-through the tomography's grid nodes, where several tetrahedra meet, give
-what the same points give one per call, shuffled, or without hints.
+of the mesh went for the point before, and tries that first. Consecutive
+points of a grid column, as ``nzcvm generate`` passes a chunk (k varying
+first), mostly land in the tetrahedron, or the BVH leaf, of the point before.
+These tests check on the synthetic models that the results are the same byte
+for byte: columns through the tomography's grid nodes, where several
+tetrahedra meet, give what the same points give one per call, or shuffled.
 """
 
 from __future__ import annotations
@@ -71,7 +70,6 @@ def _query(
     tree: ModelTree,
     coords: list[np.ndarray],
     sort: bool | None,
-    hint: bool,
     first: int = 0,
 ) -> np.ndarray:
     """``query_many`` into a buffer whose rows start distinct, as rows
@@ -80,7 +78,7 @@ def _query(
     n = coords[0].size
     out = -np.arange(first * 6, (first + n) * 6, dtype=np.float32).reshape(n, 6)
     out -= 0.25
-    params = _nzcvm.QueryParams(0, 255, sort, hint)
+    params = _nzcvm.QueryParams(0, 255, sort)
     tree.inner.query_many(out, _nzcvm.QueryCoordinates(*coords), params)
     return out
 
@@ -89,7 +87,7 @@ def test_columns_match_one_point_per_call(
     tree_and_columns: tuple[ModelTree, list[np.ndarray]],
 ) -> None:
     tree, coords = tree_and_columns
-    columns = _query(tree, coords, False, True)
+    columns = _query(tree, coords, False)
     # Every point is inside the tomography, except some on its outer faces
     # that rounding puts outside it (about a sixth).
     assert (columns[:, 5] > 0).mean() > 0.75
@@ -97,28 +95,22 @@ def test_columns_match_one_point_per_call(
     n = coords[0].size
     # In effect unhinted: a batch of one point never records a hint.
     alone = np.concatenate(
-        [
-            _query(tree, [c[i : i + 1] for c in coords], False, True, first=i)
-            for i in range(n)
-        ]
+        [_query(tree, [c[i : i + 1] for c in coords], False, first=i) for i in range(n)]
     )
     assert columns.tobytes() == alone.tobytes()
-    assert _query(tree, coords, False, False).tobytes() == columns.tobytes()
-    assert _query(tree, coords, None, True).tobytes() == columns.tobytes()
+    assert _query(tree, coords, None).tobytes() == columns.tobytes()
 
 
 @pytest.mark.parametrize("sort", [None, True, False])
-@pytest.mark.parametrize("hint", [True, False])
 def test_shuffled_columns_give_shuffled_rows(
     tree_and_columns: tuple[ModelTree, list[np.ndarray]],
     sort: bool | None,
-    hint: bool,
 ) -> None:
     tree, coords = tree_and_columns
     n = coords[0].size
-    columns = _query(tree, coords, False, True)
+    columns = _query(tree, coords, False)
     order = np.random.default_rng(3).permutation(n)
-    shuffled = _query(tree, [c[order] for c in coords], sort, hint)
+    shuffled = _query(tree, [c[order] for c in coords], sort)
     # A missed row keeps the starting values of the row it's in, which
     # don't move with the points.
     start = -np.arange(n * 6, dtype=np.float32).reshape(n, 6) - 0.25

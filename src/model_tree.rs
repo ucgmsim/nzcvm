@@ -323,13 +323,9 @@ impl Query for ModelTree {
 
     /// Hints for every model: each point's search of a model's mesh starts
     /// from where the point before was found in it.
-    fn batch_query(
-        &self,
-        hint: bool,
-    ) -> impl FnMut(Point4<Real>, Option<Quality>, u8, u8) -> Option<Quality> {
+    fn batch_query(&self) -> impl FnMut(Point4<Real>, Option<Quality>, u8, u8) -> Option<Quality> {
         // Inline for a few models: a small batch then allocates nothing.
-        let mut hints: SmallVec<[Hint; 4]> =
-            smallvec![Hint::default(); if hint { self.models.len() } else { 0 }];
+        let mut hints: SmallVec<[Hint; 4]> = smallvec![Hint::default(); self.models.len()];
         move |point, existing, lo, hi| self.query_hinted(point, existing, lo, hi, &mut hints)
     }
 

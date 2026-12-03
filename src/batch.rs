@@ -92,10 +92,10 @@ impl Coordinates<'_> {
 /// `[rho, vp, vs, qp, qs, alpha]` into the point's row of `out` and leaving
 /// the rows of misses as they are.
 ///
-/// The output is the same, bit for bit, whatever `order` and `hint` are:
-/// `order` only decides the order the points are queried in, and `hint`
-/// whether each query starts from where the one before found its point
-/// ([`Query::batch_query`]).
+/// The output is the same, bit for bit, whatever `order` is, and the same as
+/// [`Query::query`] gives point by point: `order` only decides the order the
+/// points are queried in, and each query starts from where the one before
+/// found its point ([`Query::batch_query`]).
 pub fn query_into<Q: Query>(
     tree: &Q,
     mut out: ArrayViewMut2<Real>,
@@ -103,11 +103,10 @@ pub fn query_into<Q: Query>(
     lo: u8,
     hi: u8,
     order: Order,
-    hint: bool,
 ) {
     let n = coords.len();
     let permutation = visit_order(coords, order);
-    let mut query = tree.batch_query(hint);
+    let mut query = tree.batch_query();
     // Blocks of points: their indices, and their coordinates. Out of place,
     // the coordinates of a block are read ahead of its queries: the reads
     // are independent, so their cache misses overlap instead of each
@@ -433,24 +432,37 @@ mod tests {
         prop::collection::vec(column, 0..max).prop_map(|columns| Batch::new(&columns.concat()))
     }
 
-    /// `out` after querying `batch` in `order`, with or without hints, as
-    /// bits, from a buffer prefilled with a distinct pattern so untouched
-    /// rows show.
-    fn query_bits(tree: &ModelTree, batch: &Batch, order: Order, hint: bool) -> Vec<u64> {
-        let n = batch.len();
-        let mut out = Array2::from_shape_fn((n, 6), |(i, c)| -((i * 6 + c) as Real) - 0.25);
-        query_into(
-            tree,
-            out.view_mut(),
-            &batch.coordinates(),
-            0,
-            255,
-            order,
-            hint,
-        );
+    /// A buffer for `n` points' results, prefilled with a distinct pattern
+    /// so untouched rows show.
+    fn prefilled(n: usize) -> Array2<Real> {
+        Array2::from_shape_fn((n, 6), |(i, c)| -((i * 6 + c) as Real) - 0.25)
+    }
+
+    fn bits(out: &Array2<Real>) -> Vec<u64> {
         // A no-op under `high_precision`, where `Real` is `f64`.
         #[allow(clippy::useless_conversion)]
         out.iter().map(|v| u64::from(v.to_bits())).collect()
+    }
+
+    /// `out` after querying `batch` in `order`, as bits.
+    fn query_bits(tree: &ModelTree, batch: &Batch, order: Order) -> Vec<u64> {
+        let mut out = prefilled(batch.len());
+        query_into(tree, out.view_mut(), &batch.coordinates(), 0, 255, order);
+        bits(&out)
+    }
+
+    /// The same from [`Query::query`], point by point, without hints.
+    fn plain_bits(tree: &ModelTree, batch: &Batch) -> Vec<u64> {
+        let mut out = prefilled(batch.len());
+        for (i, mut row) in out.rows_mut().into_iter().enumerate() {
+            let point = Point4::new(batch.x[i], batch.y[i], batch.z[i], batch.depth[i]);
+            if let Some(q) = tree.query(point, None, 0, 255) {
+                for (v, q) in row.iter_mut().zip([q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha]) {
+                    *v = q;
+                }
+            }
+        }
+        bits(&out)
     }
 
     fn is_permutation(permutation: &[usize], n: usize) -> bool {
@@ -472,18 +484,14 @@ mod tests {
     }
 
     proptest! {
-        /// Every order, with hints or without, writes the same bits, to
-        /// hits and misses alike.
+        /// Every order writes the bits the plain point-by-point query
+        /// does, to hits and misses alike.
         #[test]
         fn prop_order_does_not_change_the_output(batch in batch(300)) {
             let tree = tree();
-            let given = query_bits(&tree, &batch, Order::Given, false);
+            let plain = plain_bits(&tree, &batch);
             for order in [Order::Given, Order::Spatial, Order::Auto] {
-                for hint in [false, true] {
-                    if (order, hint) != (Order::Given, false) {
-                        prop_assert_eq!(&query_bits(&tree, &batch, order, hint), &given);
-                    }
-                }
+                prop_assert_eq!(&query_bits(&tree, &batch, order), &plain);
             }
         }
 
@@ -492,9 +500,9 @@ mod tests {
         #[test]
         fn prop_hints_do_not_change_the_output(batch in columns(20)) {
             let tree = tree();
-            let given = query_bits(&tree, &batch, Order::Given, false);
+            let plain = plain_bits(&tree, &batch);
             for order in [Order::Given, Order::Spatial, Order::Auto] {
-                prop_assert_eq!(&query_bits(&tree, &batch, order, true), &given);
+                prop_assert_eq!(&query_bits(&tree, &batch, order), &plain);
             }
             let points: Vec<[Real; 4]> = (0..batch.len())
                 .rev()
@@ -502,8 +510,8 @@ mod tests {
                 .collect();
             let reversed = Batch::new(&points);
             prop_assert_eq!(
-                query_bits(&tree, &reversed, Order::Given, true),
-                query_bits(&tree, &reversed, Order::Given, false)
+                query_bits(&tree, &reversed, Order::Given),
+                plain_bits(&tree, &reversed)
             );
         }
 
@@ -642,11 +650,9 @@ mod tests {
             let ordered = Batch::new(&cube[..n]);
             assert!(visit_order(&ordered.coordinates(), Order::Auto).is_none());
 
-            let given = query_bits(&tree, &batch, Order::Given, false);
-            for hint in [false, true] {
-                assert_eq!(query_bits(&tree, &batch, Order::Given, hint), given);
-                assert_eq!(query_bits(&tree, &batch, Order::Auto, hint), given);
-                assert_eq!(query_bits(&tree, &batch, Order::Spatial, hint), given);
+            let plain = plain_bits(&tree, &batch);
+            for order in [Order::Given, Order::Auto, Order::Spatial] {
+                assert_eq!(query_bits(&tree, &batch, order), plain);
             }
         }
     }
