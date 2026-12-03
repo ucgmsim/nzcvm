@@ -8,11 +8,14 @@ attribute read with them, with the old code inlined as the reference.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
 import shapely
 import xarray as xr
+from hypothesis import given
+from hypothesis import strategies as st
 
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
@@ -52,8 +55,12 @@ def _fake_store(path: Path, chunks: int = 20) -> None:
 
 @pytest.fixture()
 def model_tree(tmp_path: Path) -> Path:
-    """Stores at the top level and in nested folders, among other files."""
+    """Stores at the top level, in nested and symlinked folders, among other files."""
     root = tmp_path / "models"
+    # A folder of stores outside the model path, linked into it.
+    _fake_store(tmp_path / "elsewhere" / "Linked.zarr")
+    (root / "linked").parent.mkdir(parents=True)
+    (root / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     for store in (
         "tomography.zarr",
         "basins/canterbury/Canterbury.zarr",
@@ -66,6 +73,9 @@ def model_tree(tmp_path: Path) -> Path:
     (root / "basins" / "notes.txt").write_text("")
     (root / "basins" / "loose.zarr").write_text("")  # a file that matches
     (root / "empty").mkdir()
+    # A store reached through a symlink, and a loop back to the root.
+    (root / "alias.zarr").symlink_to(root / "tomography.zarr")
+    (root / "basins" / "loop").symlink_to(root, target_is_directory=True)
     return root
 
 
@@ -79,11 +89,36 @@ def model_tree(tmp_path: Path) -> Path:
         ["basins/*/*.zarr"],
         ["*.txt", "*.zarr"],
         ["*.vtkhdf"],
+        # Through a symlinked folder, which rglob follows for a literal segment.
+        ["linked/*.zarr"],
+        ["loop/*.zarr"],
+        ["*/*.zarr"],
+        # Parent segments, and a trailing slash for directories only.
+        ["../models/*.zarr"],
+        ["canterbury/../wellington/*.zarr"],
+        ["*.zarr/"],
+        ["**/Banks.zarr"],
     ],
 )
 def test_find_models_matches_rglob(model_tree: Path, globs: list[str]) -> None:
     """The walk finds what rglob found, in the same (sorted) order."""
     assert _find_models(model_tree, globs) == _reference_find_models(model_tree, globs)
+
+
+@pytest.mark.parametrize("glob", ["/models/*.zarr", ""])
+def test_find_models_rejects_bad_globs(tmp_path: Path, glob: str) -> None:
+    """An absolute glob raises as rglob did, and so does an empty one.
+
+    rglob("") listed every directory, which is no use as a model glob.
+    """
+    if glob:
+        with pytest.raises(NotImplementedError):
+            _reference_find_models(tmp_path, [glob])
+    error = NotImplementedError if glob else ValueError
+    with pytest.raises(error):
+        _find_models(tmp_path, ["*.zarr", glob])
+    with pytest.raises(error):
+        _find_models(tmp_path / "missing", [glob])
 
 
 def test_find_models_missing_directory(tmp_path: Path) -> None:
@@ -106,8 +141,8 @@ def test_find_models_does_not_enter_stores(
     stores = _find_models(model_tree, ["*.zarr"])
 
     directories = [p for p in stores if p.is_dir()]
-    assert len(directories) == 6
-    assert scanned, "os.walk no longer lists through os.scandir"
+    assert len(directories) == 7
+    assert scanned, "Path.walk no longer lists through os.scandir"
     for path in scanned:
         assert not any(path.is_relative_to(store) for store in directories), path
 
@@ -234,3 +269,67 @@ def test_footprint_that_is_not_wkb_raises(tmp_path: Path) -> None:
         _reference_intersects(path, region)
     with pytest.raises(shapely.errors.ShapelyError):
         _model_intersects_geometry(path, region)
+
+
+# Names a random tree draws from: plain folders, stores, a hidden folder.
+NAMES = ["a", "b", ".h", "s.zarr", "t.zarr"]
+GLOBS = [
+    "*.zarr",
+    "s.zarr",
+    "a/*.zarr",
+    "*/*.zarr",
+    "*.zarr/",
+    "a/../*.zarr",
+    "**/t.zarr",
+    ".h/*",
+]
+
+
+@st.composite
+def _trees(draw) -> list[tuple[tuple[str, ...], str]]:
+    """Paths of up to three segments, each a folder, file, store or symlink."""
+    paths = st.lists(st.sampled_from(NAMES), min_size=1, max_size=3).map(tuple)
+    kinds = st.sampled_from(["folder", "file", "store", "link"])
+    return draw(st.lists(st.tuples(paths, kinds), max_size=12))
+
+
+def _build(root: Path, tree: list[tuple[tuple[str, ...], str]]) -> None:
+    root.mkdir()
+    folders = [root]
+    for parts, kind in tree:
+        path = root.joinpath(*parts)
+        # Skip a path inside a store, a file or a symlink, or one that
+        # exists already.
+        ancestors = [root.joinpath(*parts[:i]) for i in range(1, len(parts))]
+        if (
+            any(p.endswith(".zarr") for p in parts[:-1])
+            or path.exists(follow_symlinks=False)
+            or any(
+                a.exists(follow_symlinks=False) and not a.is_dir(follow_symlinks=False)
+                for a in ancestors
+            )
+        ):
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "store" or (kind == "folder" and parts[-1].endswith(".zarr")):
+            _fake_store(path, chunks=2)
+        elif kind == "folder":
+            path.mkdir()
+            folders.append(path)
+        elif kind == "file":
+            path.write_text("")
+        else:
+            path.symlink_to(
+                folders[len(parts) % len(folders)], target_is_directory=True
+            )
+
+
+@given(tree=_trees(), globs=st.lists(st.sampled_from(GLOBS), min_size=1, max_size=3))
+def test_find_models_matches_rglob_on_random_trees(
+    tree: list[tuple[tuple[str, ...], str]], globs: list[str]
+) -> None:
+    """Without stores inside stores, the walk finds exactly what rglob found."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "models"
+        _build(root, tree)
+        assert _find_models(root, globs) == _reference_find_models(root, globs)
