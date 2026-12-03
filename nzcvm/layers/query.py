@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Sequence
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import shapely
@@ -36,9 +35,12 @@ def _model_intersects_geometry(model_path: Path, geometry: Geometry) -> bool:
 def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
     """Find the paths under `model_path` that match any of `globs`.
 
-    The paths found are those ``model_path.rglob(glob)`` finds for each glob,
-    except that the walk doesn't descend into a directory that matches. A
-    mesh store is a directory of chunk directories, and a store can't hold
+    ``model_path.rglob(glob)`` is the union of ``directory.glob(glob)``
+    over `model_path` and every directory below it that it can list without
+    following a symlink, which is what :meth:`~pathlib.Path.walk` lists.
+    This takes the same union, except that the walk doesn't descend into a
+    directory a glob matched. A mesh
+    store is a directory of chunk directories, and a store can't hold
     another, so `rglob` would list every chunk of every store only to throw
     them away.
 
@@ -47,33 +49,35 @@ def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
     model_path :
         Directory to search.
     globs :
-        Glob patterns, matched against each path relative to `model_path` as
-        :meth:`~pathlib.Path.rglob` matches them.
+        Glob patterns, as :meth:`~pathlib.Path.rglob` takes them.
 
     Returns
     -------
     list of Path
         The matching paths, sorted.
+
+    Raises
+    ------
+    NotImplementedError
+        If a glob is absolute, as `rglob` raises.
+    ValueError
+        If a glob is empty.
     """
-    patterns = [f"**/{glob}" for glob in globs]
+    for glob in globs:
+        # Reject a bad pattern even when there's nothing to walk. Path.glob
+        # checks the pattern at once and reads nothing until iterated.
+        model_path.glob(glob)
 
-    def matches(relative: PurePath) -> bool:
-        return any(relative.full_match(pattern) for pattern in patterns)
-
-    found = []
-    # Like rglob, os.walk skips directories it can't read and doesn't follow
-    # symlinks to directories, though it lists them.
-    for directory, subdirectories, files in os.walk(model_path):
-        parent = Path(directory)
-        relative = parent.relative_to(model_path)
-        found.extend(parent / name for name in files if matches(relative / name))
-        descend = []
-        for name in subdirectories:
-            if matches(relative / name):
-                found.append(parent / name)
-            else:
-                descend.append(name)
-        subdirectories[:] = descend
+    found: set[Path] = set()
+    # Like the "**" of rglob, Path.walk skips directories it can't read and
+    # lists symlinks to directories without following them. A glob's own
+    # segments, such as "basins" in "basins/*.zarr", still follow them.
+    for directory, subdirectories, _ in model_path.walk():
+        for glob in globs:
+            found.update(directory.glob(glob))
+        subdirectories[:] = [
+            name for name in subdirectories if directory / name not in found
+        ]
     return sorted(found)
 
 
