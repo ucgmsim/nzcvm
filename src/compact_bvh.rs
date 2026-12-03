@@ -292,10 +292,14 @@ impl CompactBvh {
         hint: &mut Hint,
     ) -> Option<(usize, Point4<Real>)> {
         if hint.region.contains(&point) {
-            for leaf in &hint.leaves[..hint.len as usize] {
+            // Leaves past those the descent scanned are empty.
+            for leaf in &hint.leaves {
                 for i in leaf.start..leaf.end() {
                     if let Some(bary) = simplices[i as usize].locate(&point) {
-                        hint.hits += 1;
+                        #[cfg(test)]
+                        {
+                            hint.hits += 1;
+                        }
                         hint.misses = 0;
                         hint.recorded = false;
                         hint.level = hint.level.saturating_sub(1);
@@ -340,8 +344,8 @@ impl CompactBvh {
         let mut found = None;
         // Inside every box found to hold the point.
         let mut region = Aabb::infinite();
-        // The boxes found not to: their node, and 1 for the right child.
-        let mut outside: SmallVec<[u32; 64]> = SmallVec::new();
+        // The boxes found not to.
+        let mut outside: SmallVec<[&Aabb<Real, 3>; 64]> = SmallVec::new();
         let mut leaves = [LeafRange { start: 0, count: 0 }; MAX_LEAVES];
         let mut scanned = 0;
         let mut stack: SmallVec<[ChildSlot; STACK_CAPACITY]> = SmallVec::new();
@@ -366,45 +370,32 @@ impl CompactBvh {
                         region = intersection(&region, &node.left.aabb);
                         stack.push(node.left.slot);
                     } else {
-                        outside.push(index << 1);
+                        outside.push(&node.left.aabb);
                     }
                     if node.right.aabb.contains(&point) {
                         region = intersection(&region, &node.right.aabb);
                         stack.push(node.right.slot);
                     } else {
-                        outside.push(index << 1 | 1);
+                        outside.push(&node.right.aabb);
                     }
                 }
             }
         }
         let found = found?;
         hint.region = Aabb::empty();
-        hint.len = 0;
         if scanned > MAX_LEAVES {
             return Some(found);
         }
         // Out of each box that didn't hold the point. Most are clear of
         // the region already.
-        for &child in &outside {
-            let other = self.child_aabb(child);
-            if !disjoint(&region, other) && !cut(&mut region, other, &point) {
+        for &other in &outside {
+            if region.intersects_aabb(other) && !cut(&mut region, other, &point) {
                 return Some(found);
             }
         }
         hint.region = region;
         hint.leaves = leaves;
-        hint.len = scanned as u8;
         Some(found)
-    }
-
-    /// The box of child `child & 1` (1 for right) of node `child >> 1`.
-    fn child_aabb(&self, child: u32) -> &Aabb<Real, 3> {
-        let node = &self.nodes[(child >> 1) as usize];
-        if child & 1 == 0 {
-            &node.left.aabb
-        } else {
-            &node.right.aabb
-        }
     }
 
     /// Maximum depth of the tree (0 when the root is a single leaf).
@@ -430,7 +421,7 @@ const MAX_LEAVES: usize = 6;
 const MAX_LEVEL: u8 = 12;
 
 /// A new [`Hint`] is first recorded at the `2^START_LEVEL`-th miss.
-const START_LEVEL: u8 = 4;
+pub(crate) const START_LEVEL: u8 = 4;
 
 /// How [`CompactBvh::locate_hinted`] last descended the tree, so that the
 /// next point need not if the descent would go the same way.
@@ -462,14 +453,15 @@ const START_LEVEL: u8 = 4;
 #[derive(Clone, Copy, Debug)]
 pub struct Hint {
     region: Aabb<Real, 3>,
+    /// Unused entries are empty.
     leaves: [LeafRange; MAX_LEAVES],
-    len: u8,
     /// Points located since the last found through the hint.
     misses: u32,
     /// Whether the last of them recorded the hint.
     recorded: bool,
     /// See [`CompactBvh::locate_hinted`].
     level: u8,
+    #[cfg(test)]
     hits: u64,
 }
 
@@ -479,15 +471,16 @@ impl Default for Hint {
         Self {
             region: Aabb::empty(),
             leaves: [LeafRange { start: 0, count: 0 }; MAX_LEAVES],
-            len: 0,
             misses: 0,
             recorded: false,
             level: START_LEVEL,
+            #[cfg(test)]
             hits: 0,
         }
     }
 }
 
+#[cfg(test)]
 impl Hint {
     /// How many points were found through the hint.
     pub fn hits(&self) -> u64 {
@@ -500,42 +493,38 @@ fn intersection(a: &Aabb<Real, 3>, b: &Aabb<Real, 3>) -> Aabb<Real, 3> {
     Aabb::with_bounds(a.min.sup(&b.min), a.max.inf(&b.max))
 }
 
-/// Whether the closed boxes `a` and `b` share no point.
-fn disjoint(a: &Aabb<Real, 3>, b: &Aabb<Real, 3>) -> bool {
-    (0..3).any(|d| a.max[d] < b.min[d] || b.max[d] < a.min[d])
-}
-
 /// Shrink `safe`, which holds `point`, along one axis so it shares no point
 /// with `other` and still holds `point`, keeping as much of it as one cut
 /// can. Returns `false`, leaving `safe` as it was, if `other` holds `point`.
 fn cut(safe: &mut Aabb<Real, 3>, other: &Aabb<Real, 3>, point: &Point3<Real>) -> bool {
-    // The share of `safe` along each axis a cut there keeps, and the cut.
-    let mut best: Option<(Real, usize, bool, Real)> = None;
+    // The share of `safe` a cut keeps, and the box it leaves. The first of
+    // equal shares wins.
+    let mut best: Option<(Real, Aabb<Real, 3>)> = None;
     for a in 0..3 {
         let extent = safe.max[a] - safe.min[a];
-        let mut consider = |kept: Real, below: bool, bound: Real| {
+        let mut consider = |kept: Real, cut: Aabb<Real, 3>| {
             let share = if extent > 0.0 { kept / extent } else { 1.0 };
-            if best.is_none_or(|(s, ..)| share > s) {
-                best = Some((share, a, below, bound));
+            if best.is_none_or(|(s, _)| share > s) {
+                best = Some((share, cut));
             }
         };
         if point[a] < other.min[a] {
             let bound = other.min[a].next_down();
-            consider(bound - safe.min[a], true, bound);
+            let mut below = *safe;
+            below.max[a] = below.max[a].min(bound);
+            consider(bound - safe.min[a], below);
         }
         if point[a] > other.max[a] {
             let bound = other.max[a].next_up();
-            consider(safe.max[a] - bound, false, bound);
+            let mut above = *safe;
+            above.min[a] = above.min[a].max(bound);
+            consider(safe.max[a] - bound, above);
         }
     }
-    let Some((_, a, below, bound)) = best else {
+    let Some((_, cut)) = best else {
         return false;
     };
-    if below {
-        safe.max[a] = safe.max[a].min(bound);
-    } else {
-        safe.min[a] = safe.min[a].max(bound);
-    }
+    *safe = cut;
     true
 }
 
@@ -609,9 +598,9 @@ mod tests {
             }));
             prop_assume!(region.contains(&point));
             let mut cut_region = region;
-            if !disjoint(&region, &other) {
+            if region.intersects_aabb(&other) {
                 if cut(&mut cut_region, &other, &point) {
-                    prop_assert!(disjoint(&cut_region, &other));
+                    prop_assert!(!cut_region.intersects_aabb(&other));
                 } else {
                     prop_assert!(other.contains(&point));
                     return Ok(());
@@ -620,13 +609,6 @@ mod tests {
             prop_assert!(cut_region.contains(&point));
             // Inside the region it was cut from.
             prop_assert!(region.min <= cut_region.min && cut_region.max <= region.max);
-        }
-
-        #[test]
-        fn prop_disjoint_means_no_shared_point(a in aabb(), b in aabb()) {
-            // In both boxes if any point is.
-            let corner = intersection(&a, &b).min;
-            prop_assert_eq!(!disjoint(&a, &b), a.contains(&corner) && b.contains(&corner));
         }
     }
 
@@ -672,10 +654,10 @@ mod tests {
         for _ in 0..40_000 {
             let p = Point3::new(coordinate(), coordinate(), coordinate());
             let plain = mesh
-                .locate(p)
+                .locate(p, None)
                 .map(|(s, b)| (s, b.coords.map(Real::to_bits)));
             let hinted = mesh
-                .locate_hinted(p, &mut hint)
+                .locate(p, Some(&mut hint))
                 .map(|(s, b)| (s, b.coords.map(Real::to_bits)));
             assert_eq!(hinted, plain);
         }

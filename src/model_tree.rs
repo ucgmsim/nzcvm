@@ -401,6 +401,7 @@ mod tests {
     use nalgebra::{Point3, Point4};
     use proptest::prelude::*;
 
+    use crate::compact_bvh::START_LEVEL;
     use crate::mesh::MeshModel;
     use crate::model::{Constant, Interpolated};
     use crate::quality::Quality;
@@ -666,6 +667,13 @@ mod tests {
         quality
     }
 
+    /// A quality as bits, so NaNs compare equal to themselves.
+    fn bits(quality: Option<Quality>) -> Option<[u64; 6]> {
+        // A no-op under `high_precision`, where `Real` is `f64`.
+        #[allow(clippy::useless_conversion)]
+        quality.map(|q| [q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha].map(|v| u64::from(v.to_bits())))
+    }
+
     /// Opacities on both sides of every threshold the blend tests.
     fn alpha() -> impl Strategy<Value = Real> {
         prop_oneof![
@@ -723,10 +731,6 @@ mod tests {
             existing in proptest::option::of(quality()),
             hits in proptest::collection::vec(quality(), 0..6),
         ) {
-            // Compared as bits, so NaNs compare equal to themselves.
-            let bits = |quality: Option<Quality>| {
-                quality.map(|q| [q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha].map(Real::to_bits))
-            };
             let hits: Vec<(u8, Quality)> = hits.into_iter().map(|q| (0, q)).collect();
             prop_assert_eq!(
                 bits(blend_accumulate(existing, hits.iter().copied())),
@@ -858,9 +862,6 @@ mod tests {
             vertical_cube_mesh(0, 5.0, 0.5, Vertical::Depth),
             cube_mesh(1, 9.0, 1.0),
         ]);
-        let bits = |q: Option<Quality>| {
-            q.map(|q| [q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha].map(Real::to_bits))
-        };
         let mut hints = vec![Hint::default(); 2];
         let column = (0..100).map(|k| Point4::new(0.3, 0.6, 0.005 + 0.01 * k as Real, 0.5));
         for point in column {
@@ -871,9 +872,9 @@ mod tests {
         }
         let hits: Vec<u64> = hints.iter().map(Hint::hits).collect();
         // The depth model sees one point a hundred times: a hint is first
-        // recorded at the sixteenth. The other sees a column through its five
-        // tetrahedra.
-        assert_eq!(hits[0], 84);
+        // recorded at the `2^START_LEVEL`-th. The other sees a column through
+        // its five tetrahedra.
+        assert_eq!(hits[0], 100 - (1 << START_LEVEL));
         assert!(hits[1] > 70, "{hits:?}");
 
         // A model without a hint is queried without one.

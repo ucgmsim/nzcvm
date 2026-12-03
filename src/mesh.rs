@@ -90,25 +90,21 @@ impl TetMesh {
     }
 
     /// The first simplex containing `point` (in world space), and the
-    /// point's barycentric coordinates in it.
-    pub fn locate(&self, point: Point3<Real>) -> Option<(usize, Point4<Real>)> {
-        let local = self
-            .transform
-            .map_or(point, |aff| aff.transform_point(&point));
-        self.bvh.containing_simplices(&self.simplices, local).next()
-    }
-
-    /// [`Self::locate`], the same answer bit for bit, through `hint`, which
-    /// must have been recorded on this mesh: see [`Hint`].
-    pub fn locate_hinted(
+    /// point's barycentric coordinates in it. With `hint`, which must have
+    /// been recorded on this mesh, the answer is the same bit for bit: see
+    /// [`Hint`].
+    pub fn locate(
         &self,
         point: Point3<Real>,
-        hint: &mut Hint,
+        hint: Option<&mut Hint>,
     ) -> Option<(usize, Point4<Real>)> {
         let local = self
             .transform
             .map_or(point, |aff| aff.transform_point(&point));
-        self.bvh.locate_hinted(&self.simplices, local, hint)
+        match hint {
+            Some(hint) => self.bvh.locate_hinted(&self.simplices, local, hint),
+            None => self.bvh.containing_simplices(&self.simplices, local).next(),
+        }
     }
 
     /// The vertex indices of simplex `simplex`.
@@ -205,11 +201,7 @@ impl<F: Field> MeshModel<F> {
     /// [`Self::query`], the same answer bit for bit, through `hint` if
     /// given, which must have been recorded on this mesh: see [`Hint`].
     pub fn query_hinted(&self, point: Point3<Real>, hint: Option<&mut Hint>) -> Option<Quality> {
-        let located = match hint {
-            Some(hint) => self.mesh.locate_hinted(point, hint),
-            None => self.mesh.locate(point),
-        };
-        located.map(|(simplex, bary)| {
+        self.mesh.locate(point, hint).map(|(simplex, bary)| {
             self.field
                 .quality_at(simplex, self.mesh.face(simplex), &bary)
         })
@@ -723,8 +715,8 @@ mod tests {
         fn check(mesh: &TetMesh, points: &[Point3<Real>]) -> Result<u64, TestCaseError> {
             let mut hint = Hint::default();
             for (i, &p) in points.iter().enumerate() {
-                let hinted = bits(mesh.locate_hinted(p, &mut hint));
-                prop_assert_eq!(hinted, bits(mesh.locate(p)), "point {} {:?}", i, p);
+                let hinted = bits(mesh.locate(p, Some(&mut hint)));
+                prop_assert_eq!(hinted, bits(mesh.locate(p, None)), "point {} {:?}", i, p);
             }
             Ok(hint.hits())
         }
@@ -937,21 +929,21 @@ mod tests {
 
             let mut hint = Hint::default();
             for &p in &column {
-                mesh.locate_hinted(p, &mut hint);
+                mesh.locate(p, Some(&mut hint));
             }
             let before = hint.hits();
             let far = Point3::new(4.5, 4.5, 0.5);
-            assert!(mesh.locate(far).is_some());
+            assert!(mesh.locate(far, None).is_some());
             assert_eq!(
-                bits(mesh.locate_hinted(far, &mut hint)),
-                bits(mesh.locate(far))
+                bits(mesh.locate(far, Some(&mut hint))),
+                bits(mesh.locate(far, None))
             );
             assert_eq!(hint.hits(), before, "a point far away must miss");
             // And the hint now follows the new point.
             let near = Point3::new(4.5, 4.5, 0.52);
             assert_eq!(
-                bits(mesh.locate_hinted(near, &mut hint)),
-                bits(mesh.locate(near))
+                bits(mesh.locate(near, Some(&mut hint))),
+                bits(mesh.locate(near, None))
             );
             assert_eq!(hint.hits(), before + 1);
         }

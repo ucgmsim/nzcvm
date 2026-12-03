@@ -95,6 +95,7 @@ def test_columns_match_one_point_per_call(
     assert (columns[:, 5] > 0).mean() > 0.75
 
     n = coords[0].size
+    # In effect unhinted: a batch of one point never records a hint.
     alone = np.concatenate(
         [
             _query(tree, [c[i : i + 1] for c in coords], False, True, first=i)
