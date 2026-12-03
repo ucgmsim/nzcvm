@@ -104,7 +104,12 @@ class Surface:
     held: HeldNodes | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        # The array itself, not a copy, so this costs no memory.
+        # The array itself, not a copy, so this costs no memory. xarray has
+        # no public way to ask whether a variable is in memory without
+        # loading it (.data loads a lazy array), so this reads the private
+        # Variable._data. If xarray changes it, surfaces in memory fall back
+        # to the lazy read path, with the same results, and
+        # test_hold_of_a_surface_in_memory_is_itself fails.
         if self.held is None and isinstance(self.values.variable._data, np.ndarray):
             values = self.values.values.view()
             values.flags.writeable = False
