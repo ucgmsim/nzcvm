@@ -4,7 +4,8 @@
 so that a pipeline from :func:`~nzcvm.layers.pipeline.build_pipeline` can read
 the model at them, such as on a fault plane.  Every point becomes its own
 column of one sample: the ``i`` axis indexes the points, and ``j`` and ``k``
-each have length one.
+each have length one.  :func:`points_at_depth` does the same for points given
+by their depth below the ground.
 
 A one-sample column has no vertical neighbours, so a layer that reads them
 can't do its job here.  The Backus layer spans zero depth at each point and
@@ -33,11 +34,16 @@ def points_grid(
     x: npt.ArrayLike,
     y: npt.ArrayLike,
     z: npt.ArrayLike,
-    surface: Surface,
-    projection: Projection,
+    surface: Surface | None = None,
+    projection: Projection | None = None,
     name: str = GRID_NAME,
+    *,
+    ground: npt.ArrayLike | None = None,
 ) -> Grid:
     """Lay scattered points out as a grid of one-sample columns.
+
+    Each point's depth is measured from the ground under it, which comes
+    from *surface* or from *ground*: give exactly one.
 
     Parameters
     ----------
@@ -49,30 +55,42 @@ def points_grid(
         may take any shapes that broadcast together.  The grid flattens them
         in C order.
     surface :
-        Topography, positive down, that gives each point its depth.  A point
-        beyond its edge takes the nearest edge value.
+        Topography, positive down, to interpolate the ground from at the
+        points' float32 coordinates.  A point beyond its edge takes the
+        nearest edge value.
     projection :
         The CRS of *x* and *y*, which places the WGS84 origin attributes.
+        Required.
     name :
         Name of the grid.
+    ground :
+        Elevation of the ground under each point, positive down, if the
+        caller has it already, such as from the *surface* it found *z*
+        with.  It must broadcast to the points' shape.  The grid uses it,
+        rounded to float32, wherever it would use the surface's.
 
     Returns
     -------
     Grid
         A grid with dimensions ``(i, j, k)`` of shape ``(n, 1, 1)`` for *n*
         points, holding ``x``, ``y``, ``z`` and ``depth`` in float32.  A point
-        above the topography moves down onto it, so it reads the ground
+        above the ground moves down onto it, so it reads the ground
         rather than the air: ``z`` is the larger of the given elevation and
-        the surface's, and ``depth`` is ``z`` less the surface's elevation,
+        the ground's, and ``depth`` is ``z`` less the ground's elevation,
         never negative.  The grid uses the ``physical`` solver.  Its
         ``nominal_depth`` and ``resolution`` are NaN because the points have
         no spacing, and its origin and bottom-left attributes are the mean
-        and minimum of the points in WGS84.
+        and minimum of the points in WGS84.  Its ``geometry`` is the points'
+        bounding box in *projection*'s CRS, which covers the points.  It
+        has no area when the points share an x or a y coordinate.
 
     Raises
     ------
     ValueError
-        If there are no points.
+        If there are no points, or if neither or both of *surface* and
+        *ground* are given.
+    TypeError
+        If *projection* is missing.
 
     Examples
     --------
@@ -82,14 +100,26 @@ def points_grid(
         grid = points_grid(x, y, z, Surface.load(dem), Projection(crs=nztm))
         qualities = pipeline(grid)
         vs = qualities.vs.values.reshape(np.broadcast_shapes(*map(np.shape, (x, y, z))))
+
+    With the ground already in hand, as when *z* came from it::
+
+        ground = surface.transform(x, y, extrapolate=True)
+        grid = points_grid(x, y, depth + ground, projection=projection, ground=ground)
     """
-    x, y, z = (
-        np.ravel(values).astype(np.float32) for values in np.broadcast_arrays(x, y, z)
-    )
+    if projection is None:
+        raise TypeError("points_grid needs a projection.")
+    x, y, z = np.broadcast_arrays(x, y, z)
+    shape = x.shape
+    x, y, z = (np.ravel(values).astype(np.float32) for values in (x, y, z))
     if x.size == 0:
         raise ValueError("A points grid needs at least one point.")
 
-    surface_z = np.asarray(surface.transform(x, y, extrapolate=True), np.float32)
+    if surface is not None and ground is None:
+        surface_z = np.asarray(surface.transform(x, y, extrapolate=True), np.float32)
+    elif ground is not None and surface is None:
+        surface_z = np.ravel(np.broadcast_to(ground, shape)).astype(np.float32)
+    else:
+        raise ValueError("Give points_grid one of a surface and the ground.")
     z = np.maximum(z, surface_z)
     depth = z - surface_z
 
@@ -113,7 +143,9 @@ def points_grid(
         name=name,
         resolution=np.nan,
         solver=Solver.PHYSICAL.value,
-        geometry=shapely.MultiPoint(np.column_stack((x, y))),
+        # The bounding box rather than the points, which would cost more
+        # than the rest of the grid to build and which nothing reads.
+        geometry=shapely.box(x.min(), y.min(), x.max(), y.max()),
         origin_lon=np.float32(origin_lon),
         origin_lat=np.float32(origin_lat),
         azimuth=np.float32(0.0),
@@ -129,4 +161,48 @@ def points_grid(
             Coordinate.J: [0],
             Coordinate.K: [0],
         }
+    )
+
+
+def points_at_depth(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    depth: npt.ArrayLike,
+    surface: Surface,
+    projection: Projection,
+    name: str = GRID_NAME,
+) -> Grid:
+    """Lay out points given by their depth below the ground, as :func:`points_grid`.
+
+    This interpolates *surface* once, at *x* and *y* as given, and places
+    each point *depth* below the result.
+
+    Parameters
+    ----------
+    x, y :
+        Projected horizontal coordinates of the points, as for
+        :func:`points_grid`.
+    depth :
+        Depth of the points below the ground, in metres.  A negative depth
+        puts a point on the ground.  *x*, *y* and *depth* may take any
+        shapes that broadcast together.
+    surface :
+        Topography, positive down.  A point beyond its edge takes the
+        nearest edge value.
+    projection :
+        The CRS of *x* and *y*.
+    name :
+        Name of the grid.
+
+    Returns
+    -------
+    Grid
+        The same grid as ``points_grid(x, y, depth + ground,
+        projection=projection, name=name, ground=ground)`` for ``ground =
+        surface.transform(x, y, extrapolate=True)``.
+    """
+    x, y = np.broadcast_arrays(x, y)
+    ground = surface.transform(x, y, extrapolate=True)
+    return points_grid(
+        x, y, np.add(depth, ground), projection=projection, name=name, ground=ground
     )

@@ -30,7 +30,13 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         self, config: ElyLayerConfig, geometry: Geometry, next_layer: Layer
     ) -> None:
         super().__init__(config, geometry, next_layer)
-        self.interpolator = Surface.load(config.vs30)
+        # The grids lie in the pipeline's geometry, so hold the Vs30 there in
+        # memory rather than reading it again for every chunk. A lookup
+        # outside the window still reads the store.
+        vs30 = Surface.load(config.vs30)
+        if geometry is not None and not geometry.is_empty:
+            vs30 = vs30.hold(geometry.bounds)
+        self.interpolator = vs30
 
     def __call__(
         self,
