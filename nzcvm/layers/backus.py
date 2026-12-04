@@ -11,7 +11,7 @@ from shapely import Geometry
 
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 from nzcvm.layers.core import Layer
-from nzcvm.qualities import QualitiesSchema
+from nzcvm.qualities import make_qualities
 from nzcvm.query import ModelRange
 
 if TYPE_CHECKING:
@@ -106,4 +106,6 @@ class BackusAveragedLayer(
         qp = xr.where(covered, a_invm / a_invmq.where(covered, 1.0), 0.0)
         qs = xr.where(covered, a_invmu / a_invmuq.where(covered, 1.0), 0.0)
 
-        return QualitiesSchema.new(rho=rho, vp=vp, vs=vs, qp=qp, qs=qs, alpha=alpha)
+        return make_qualities(
+            {"rho": rho, "vp": vp, "vs": vs, "qp": qp, "qs": qs, "alpha": alpha}
+        )

@@ -40,7 +40,7 @@ from nzcvm.nzcvm import (  # ty: ignore[unresolved-import]
     QueryCoordinates,
     QueryParams,
 )
-from nzcvm.qualities import Qualities, QualitiesSchema, Quality
+from nzcvm.qualities import COMPONENTS, DIMS, Qualities, Quality, make_qualities
 from nzcvm.query import ModelRange
 
 MB = 1 / (1024 * 1024)
@@ -584,6 +584,35 @@ class ModelTree:
         --------
         ModelTree.query : Same query logic outside of the pipeline
         """
+        if not _share_layout(x, y, z, depth):
+            return self._query_many_aligned(x, y, z, depth, model_range)
+        # The variables of one grid share their dims and coordinates, so
+        # broadcasting and aligning them wouldn't change anything.
+        values = self._query_many_raw(
+            x.data, y.data, z.data, depth.data, model_range=model_range
+        )
+        # Each component is a strided view of the (..., 6) result.
+        components = {
+            name: values[..., column] for column, name in enumerate(COMPONENTS)
+        }
+        # The Qualities dims are (i, j, k), so only grid-shaped queries (as
+        # from the pipeline) can become Qualities.
+        if x.dims == DIMS:
+            return make_qualities(components, x.coords)
+        return xr.Dataset(
+            {name: (x.dims, array) for name, array in components.items()},
+            coords=x.coords,
+        )
+
+    def _query_many_aligned(
+        self,
+        x: xr.DataArray,
+        y: xr.DataArray,
+        z: xr.DataArray,
+        depth: xr.DataArray,
+        model_range: ModelRange,
+    ) -> Qualities | xr.Dataset:
+        """:meth:`query_many` on inputs that need broadcasting or aligning."""
         x, y, z, depth = xr.broadcast(x, y, z, depth)
         darr = xr.apply_ufunc(
             self._query_many_raw,
@@ -596,10 +625,8 @@ class ModelTree:
             kwargs={"model_range": model_range},
         )
         dset = darr.assign_coords(component=list(Component)).to_dataset(dim="component")
-        # The Qualities schema fixes the dims to (i, j, k), so only grid-shaped
-        # queries (as from the pipeline) can become Qualities.
-        if dset.vs.dims == ("i", "j", "k"):
-            return QualitiesSchema.from_dataset(dset)
+        if dset.vs.dims == DIMS:
+            return make_qualities(dset.data_vars)
         return dset
 
     def view(self) -> Tree:
@@ -715,3 +742,22 @@ def _mesh_model_from_tetra(
     except ValueError as e:
         e.add_note(f"While building model: {mesh_model.name!r}")
         raise
+
+
+def _share_layout(*arrays: Any) -> bool:
+    """Whether *arrays* are data arrays on the same dims, shape and coordinates.
+
+    The variables of one dataset are, so a query on them needs no
+    broadcasting or aligning.
+    """
+    first = arrays[0]
+    if not all(isinstance(array, xr.DataArray) for array in arrays):
+        return False
+    coords = first.coords.variables
+    return all(
+        array.dims == first.dims
+        and array.shape == first.shape
+        and array.coords.variables.keys() == coords.keys()
+        and all(array.coords.variables[name] is coords[name] for name in coords)
+        for array in arrays[1:]
+    )

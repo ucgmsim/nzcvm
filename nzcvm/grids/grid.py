@@ -170,13 +170,13 @@ class ColumnSubset:
         """
         if Coordinate.K in data.dims:
             data = data.isel({Coordinate.K: slice(0, self.levels)})
-        variables = {
-            name: self._take(array.variable) for name, array in data.data_vars.items()
-        }
+        # Variables rather than data arrays, which would each carry and
+        # check the dataset's coordinates.
+        variables = {name: self._take(data.variables[name]) for name in data.data_vars}
         coords = {
-            name: coord.variable
-            for name, coord in data.coords.items()
-            if Coordinate.I not in coord.dims and Coordinate.J not in coord.dims
+            name: data.variables[name]
+            for name in data.coords
+            if not {Coordinate.I, Coordinate.J} & set(data.variables[name].dims)
         }
         return type(data)(variables, coords=coords, attrs=data.attrs)
 
@@ -198,9 +198,11 @@ class ColumnSubset:
         column, _, level = np.nonzero(where)
         i, j = self.i[column], self.j[column]
         dims = (Coordinate.I, Coordinate.J, Coordinate.K)
-        for name, array in values.data_vars.items():
-            target = out[name].transpose(*dims).values
-            target[i, j, level] = array.transpose(*dims).values[column, 0, level]
+        for name in values.data_vars:
+            # The variable's memory, or a view of it, so this writes into it.
+            target = out.variables[name].transpose(*dims).values
+            source = values.variables[name].transpose(*dims).values
+            target[i, j, level] = source[column, 0, level]
 
 
 def grid_like_at_depth(grid: Grid, depth: float) -> Grid:

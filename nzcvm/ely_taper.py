@@ -16,7 +16,7 @@ import functools
 import numpy as np
 import xarray as xr
 
-from nzcvm.qualities import Qualities, QualitiesSchema
+from nzcvm.qualities import Qualities, make_qualities
 
 # Brocher Vp/Vs relations, converted to accept and return m/s instead of km/s using sympy.
 BROCHER_VP_COEFFS = np.array(
@@ -27,7 +27,7 @@ BROCHER_DENSITY_COEFFS = np.array(
 )
 
 
-def _polyval(coeffs: np.ndarray, x: xr.DataArray) -> xr.DataArray:
+def _polyval[T: (xr.DataArray, xr.Variable)](coeffs: np.ndarray, x: T) -> T:
     """Evaluate the polynomial with ``coeffs`` element-wise over ``x``."""
     return xr.apply_ufunc(functools.partial(np.polyval, coeffs), x, dask="parallelized")
 
@@ -66,6 +66,21 @@ def _ely_vs_profile(
     Qualities
         Ely GTL velocities and derived densities at each depth point.
     """
+    return xr.Dataset(_ely_vs_components(depth, vs30, vp_at_z_t, vs_at_z_t, depth_t))
+
+
+def _ely_vs_components[T: (xr.DataArray, xr.Variable)](
+    depth: T,
+    vs30: T,
+    vp_at_z_t: T,
+    vs_at_z_t: T,
+    depth_t: float,
+) -> dict[str, T]:
+    """The components of the profile :func:`_ely_vs_profile` computes.
+
+    The arithmetic is the same on data arrays and on variables, which
+    broadcast by dim name too but skip aligning coordinates.
+    """
     depth_norm = depth / depth_t
     depth_norm_sq = np.square(depth_norm)
     f = depth_norm + (2 / 3) * (depth_norm - depth_norm_sq)
@@ -83,9 +98,7 @@ def _ely_vs_profile(
     qp = 100.0 * vs / 1000.0
     alpha = xr.full_like(rho, 1.0)
 
-    return xr.Dataset(
-        {"rho": rho, "vs": vs, "vp": vp, "qp": qp, "qs": qs, "alpha": alpha}
-    )
+    return {"rho": rho, "vs": vs, "vp": vp, "qp": qp, "qs": qs, "alpha": alpha}
 
 
 def ely_vs_profile(
@@ -116,7 +129,14 @@ def ely_vs_profile(
     Returns
     -------
     Qualities
-        Ely GTL velocities and derived densities at each depth point.
+        Ely GTL velocities and derived densities at each depth point, on the
+        coordinates of *depth*.
     """
-    dset = _ely_vs_profile(depth, vs30, vp_at_z_t, vs_at_z_t, depth_t)
-    return QualitiesSchema.from_dataset(dset)
+    components = _ely_vs_components(
+        depth.variable,
+        vs30.variable,
+        vp_at_z_t.variable,
+        vs_at_z_t.variable,
+        depth_t,
+    )
+    return make_qualities(components, depth.coords)

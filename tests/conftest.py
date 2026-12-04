@@ -12,13 +12,17 @@ import pytest
 import shapely
 import xarray as xr
 from hypothesis import HealthCheck, settings
+from typer.testing import CliRunner
 
 from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
 from nzcvm.config.layers.core import LayerConfig
+from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.layers.core import Layer
 from nzcvm.qualities import Qualities, QualitiesSchema
 from nzcvm.query import ModelRange
+from nzcvm.scripts.nzcvm_cli import app
+from nzcvm.velocity_model import VelocityModel
 
 # ---------------------------------------------------------------------------
 # Hypothesis profiles
@@ -156,6 +160,77 @@ class Terminal(Layer[TerminalConfig]):
             qs=ones * 100.0,
             alpha=ones,
         )
+
+
+# ---------------------------------------------------------------------------
+# The synthetic dataset, as `just synthetic` builds it, at a lower resolution
+# ---------------------------------------------------------------------------
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _invoke(*args: str | Path) -> None:
+    result = CliRunner().invoke(app, [str(arg) for arg in args])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.fixture(scope="session")
+def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelConfig:
+    """``examples/synthetic.toml`` over a freshly built synthetic root."""
+    root = tmp_path_factory.mktemp("synthetic")
+    samples = ("--samples", "32")
+    _invoke("synthetic", "dem", root / "dem.h5", *samples)
+    _invoke("surface", "convert", root / "dem.h5", root / "dem.zarr")
+    _invoke("synthetic", "vs30", root / "vs30.h5", *samples)
+    _invoke(
+        "surface",
+        "convert",
+        root / "vs30.h5",
+        root / "vs30.zarr",
+        "--scalar-key",
+        "vs30",
+        "--no-flip",
+    )
+    _invoke("synthetic", "coastline", root / "coastline.wkb.gz")
+    _invoke("synthetic", "tomography", root / "tomography.csv")
+    _invoke(
+        "tomography",
+        "convert",
+        root / "tomography.csv",
+        root / "models" / "tomography.zarr",
+    )
+    _invoke("synthetic", "profile", root / "profile.fd_modfile")
+    for basin in ("gully", "terrace"):
+        _invoke("synthetic", "basin", basin, root, *samples)
+        _invoke(
+            "basin",
+            "main",
+            root / f"{basin}_outline.geojson",
+            root / "dem.h5",
+            root / "dem.h5",
+            root / f"{basin}_basement.h5",
+            "--topography",
+            root / "dem.zarr",
+            "--output",
+            root / "models" / f"{basin}.zarr",
+            "--priority",
+            "1",
+            "--model",
+            root / "profile.fd_modfile",
+        )
+
+    text = (REPO / "examples" / "synthetic.toml").read_text()
+    text = text.replace('"./synthetic/', f'"{root}/').replace(
+        '"synthetic/', f'"{root}/'
+    )
+    path = root / "synthetic.toml"
+    path.write_text(text)
+    return VelocityModelConfig.read_config(path)
+
+
+@pytest.fixture(scope="session")
+def synthetic_velocity_model(synthetic_config: VelocityModelConfig) -> VelocityModel:
+    return VelocityModel.from_config(synthetic_config)
 
 
 # Where mashumaro caches discriminator value -> subclass for ``LayerConfig``.

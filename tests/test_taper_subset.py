@@ -22,14 +22,12 @@ two layers exactly.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import pytest
 import xarray as xr
 from pyproj import CRS
-from typer.testing import CliRunner
 
 from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers.coastline import CoastlineConfig
@@ -49,81 +47,21 @@ from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.surface import Surface
 from nzcvm.qualities import Qualities
 from nzcvm.query import ModelRange
-from nzcvm.scripts.nzcvm_cli import app
 from nzcvm.velocity_model import VelocityModel
 from tests.conftest import Terminal, make_grid
 from tests.taper_reference import build_reference_pipeline
 
-REPO = Path(__file__).resolve().parents[1]
 NZTM = Projection(crs=CRS.from_epsg(2193))
 
-# ---------------------------------------------------------------------------
-# The synthetic dataset, as `just synthetic` builds it, at a lower resolution
-# ---------------------------------------------------------------------------
 
-
-def _invoke(*args: str | Path) -> None:
-    result = CliRunner().invoke(app, [str(arg) for arg in args])
-    assert result.exit_code == 0, result.output
+@pytest.fixture(scope="module")
+def config(synthetic_config: VelocityModelConfig) -> VelocityModelConfig:
+    return synthetic_config
 
 
 @pytest.fixture(scope="module")
-def config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelConfig:
-    """``examples/synthetic.toml`` over a freshly built synthetic root."""
-    root = tmp_path_factory.mktemp("synthetic")
-    samples = ("--samples", "32")
-    _invoke("synthetic", "dem", root / "dem.h5", *samples)
-    _invoke("surface", "convert", root / "dem.h5", root / "dem.zarr")
-    _invoke("synthetic", "vs30", root / "vs30.h5", *samples)
-    _invoke(
-        "surface",
-        "convert",
-        root / "vs30.h5",
-        root / "vs30.zarr",
-        "--scalar-key",
-        "vs30",
-        "--no-flip",
-    )
-    _invoke("synthetic", "coastline", root / "coastline.wkb.gz")
-    _invoke("synthetic", "tomography", root / "tomography.csv")
-    _invoke(
-        "tomography",
-        "convert",
-        root / "tomography.csv",
-        root / "models" / "tomography.zarr",
-    )
-    _invoke("synthetic", "profile", root / "profile.fd_modfile")
-    for basin in ("gully", "terrace"):
-        _invoke("synthetic", "basin", basin, root, *samples)
-        _invoke(
-            "basin",
-            "main",
-            root / f"{basin}_outline.geojson",
-            root / "dem.h5",
-            root / "dem.h5",
-            root / f"{basin}_basement.h5",
-            "--topography",
-            root / "dem.zarr",
-            "--output",
-            root / "models" / f"{basin}.zarr",
-            "--priority",
-            "1",
-            "--model",
-            root / "profile.fd_modfile",
-        )
-
-    text = (REPO / "examples" / "synthetic.toml").read_text()
-    text = text.replace('"./synthetic/', f'"{root}/').replace(
-        '"synthetic/', f'"{root}/'
-    )
-    path = root / "synthetic.toml"
-    path.write_text(text)
-    return VelocityModelConfig.read_config(path)
-
-
-@pytest.fixture(scope="module")
-def velocity_model(config: VelocityModelConfig) -> VelocityModel:
-    return VelocityModel.from_config(config)
+def velocity_model(synthetic_velocity_model: VelocityModel) -> VelocityModel:
+    return synthetic_velocity_model
 
 
 #: Layer orders. The synthetic config puts the offshore layer over the Ely
