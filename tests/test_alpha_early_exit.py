@@ -9,17 +9,12 @@ that this doesn't change a result.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 from pyproj import Transformer
 
 from nzcvm import synthetic
-from nzcvm.config.layers.query import QueryLayerConfig
-from nzcvm.config.velocity_model import VelocityModelConfig
-from nzcvm.models.model import ModelTree
-from nzcvm.models.surface import Surface
 from nzcvm.query import ModelRange
+from tests.conftest import SyntheticModels
 
 TO_NZTM = Transformer.from_crs("EPSG:4326", "EPSG:2193", always_xy=True)
 
@@ -46,17 +41,10 @@ def _points_around_basins(
 
 
 def test_query_over_opaque_basins_is_the_basin_query(
-    synthetic_config: VelocityModelConfig,
+    synthetic_models: SyntheticModels,
 ) -> None:
     """Over every model, a point gives the bits of the first model it's in."""
-    query = next(
-        layer
-        for layer in synthetic_config.layers
-        if isinstance(layer, QueryLayerConfig)
-    )
-    models = Path(query.model_path)
-    tree = ModelTree.load_models(sorted(models.glob("*.zarr")))
-    dem = Surface.load(models.parent / "dem.zarr")
+    tree, dem = synthetic_models.tree, synthetic_models.dem
 
     x, y, depth = _points_around_basins(20_000)
     z = depth + dem.transform(x, y, extrapolate=True)

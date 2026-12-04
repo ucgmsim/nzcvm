@@ -140,6 +140,51 @@ fn bench_tree_queries(c: &mut Criterion) {
     group.finish();
 }
 
+/// A column of points a tenth of a cell apart down the 48³ tomography, in
+/// order as a grid chunk passes them (k varying first): queried one by one
+/// (`plain`), and as a batch (`hinted`), whose hint starts each point's
+/// search where the point before was found. `scattered` is a batch of as
+/// many points spread over the tomography in no order, where the hint
+/// should back off and cost next to nothing over `scattered_plain`, the
+/// same points one by one.
+fn bench_column_queries(c: &mut Criterion) {
+    let mut group = c.benchmark_group("Column_Query");
+    let tree = ModelTree::new(vec![tree_model(grid_mesh(48, 0.0, 1.0), 1)]);
+    let column: Vec<_> = (0..400)
+        .map(|k| Point4::new(20.3, 20.6, 1.05 + 0.1 * k as Real, 0.0))
+        .collect();
+    let mut state = 1u64;
+    let mut coordinate = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        0.5 + (state >> 40) as Real / (1u64 << 24) as Real * 46.0
+    };
+    let scattered: Vec<_> = (0..400)
+        .map(|_| Point4::new(coordinate(), coordinate(), coordinate(), 0.0))
+        .collect();
+    for (name, points) in [("plain", &column), ("scattered_plain", &scattered)] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                for &point in points {
+                    black_box(tree.query(black_box(point), None, 0, 255));
+                }
+            })
+        });
+    }
+    for (name, points) in [("hinted", &column), ("scattered", &scattered)] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut query = tree.batch_query();
+                for &point in points {
+                    black_box(query(black_box(point), None, 0, 255));
+                }
+            })
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
@@ -147,6 +192,7 @@ criterion_group! {
     targets =
         bench_mesh_queries,
         bench_tree_queries,
+        bench_column_queries,
 
 }
 

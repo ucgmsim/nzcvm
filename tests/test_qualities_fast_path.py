@@ -13,7 +13,6 @@ dataset.
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -26,7 +25,6 @@ from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 from nzcvm.config.layers.core import LayerConfig
 from nzcvm.config.layers.ely import ElyLayerConfig
 from nzcvm.config.layers.offshore import OffshoreBasinConfig
-from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.grids.grid import Grid
@@ -39,7 +37,7 @@ from nzcvm.models.surface import Surface
 from nzcvm.qualities import COMPONENTS, DIMS, Qualities, QualitiesSchema
 from nzcvm.velocity_model import VelocityModel
 from tests import qualities_reference as reference
-from tests.conftest import make_grid
+from tests.conftest import SyntheticModels, make_grid
 
 NZTM = Projection(crs=CRS.from_epsg(2193))
 
@@ -311,13 +309,8 @@ def test_blend_rejects_other_shapes() -> None:
 
 
 @pytest.fixture(scope="module")
-def model_tree(synthetic_config: VelocityModelConfig) -> ModelTree:
-    query = next(
-        layer
-        for layer in synthetic_config.layers
-        if isinstance(layer, QueryLayerConfig)
-    )
-    return ModelTree.load_models(sorted(Path(query.model_path).glob("*.zarr")))
+def model_tree(synthetic_models: SyntheticModels) -> ModelTree:
+    return synthetic_models.tree
 
 
 @pytest.fixture(scope="module")
