@@ -13,7 +13,7 @@ from nzcvm import qualities
 from nzcvm.config.layers.ely import ElyLayerConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.ely_taper import ely_vs_profile
-from nzcvm.grids.grid import grid_like_at_depth
+from nzcvm.grids.grid import ColumnSubset, grid_like_at_depth
 from nzcvm.layers.core import Layer
 from nzcvm.models.surface import Surface
 from nzcvm.query import ModelRange
@@ -54,17 +54,53 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
 
         depth_t = self.config.depth_t
         is_in_taper = (grid.depth < depth_t) & (grid[Coordinate.COASTLINE] <= 1e-6)
+        result = self.next_layer(grid, model_range=model_range)
         # If the whole chunk is below the taper, skip Ely entirely.
         if not is_in_taper.any():
             logger.debug("Chunk outside taper, skipping Ely taper calculation.")
-            return self.next_layer(grid, model_range=model_range)
+            return result
 
+        # Points outside the taper keep the next layer's result. The taper's
+        # own queries run only on the columns and levels that reach into it,
+        # which on a points grid are the points inside it.
+        subset = ColumnSubset.from_mask(is_in_taper)
+        # With the tomography alone the result is the background to taper.
+        tomography = (
+            subset.select(result) if model_range == ModelRange.TOMOGRAPHY else None
+        )
+        tapered, is_tapered = self._taper(subset.select(grid), subset.mask, tomography)
+        subset.scatter(tapered, result, where=is_tapered)
+        return result
+
+    def _taper(
+        self, grid: Grid, is_in_taper: np.ndarray, tomography: Qualities | None
+    ) -> tuple[Qualities, np.ndarray]:
+        """Taper *grid*, the part of a chunk that reaches into the taper.
+
+        Parameters
+        ----------
+        grid :
+            Columns of the chunk, from the top down.
+        is_in_taper :
+            Points of *grid* inside the taper's depth and onshore.
+        tomography :
+            The tomography on *grid*, to taper alone, or ``None`` to query
+            it and composite the basins over the tapered tomography.
+
+        Returns
+        -------
+        Qualities
+            The tapered qualities on *grid*, valid where the mask is true.
+        numpy.ndarray
+            *is_in_taper* less the points without a Vs30 value.
+        """
+        depth_t = self.config.depth_t
         # Basins composite over the tapered tomography, so a column under a
         # basin keeps the basin's own qualities and gets the taper only in
         # the tomography beneath it.
         basins = (
             None
-            if model_range == ModelRange.TOMOGRAPHY
+            if tomography is not None
             else self.next_layer(grid, model_range=ModelRange.BASINS)
         )
 
@@ -81,8 +117,8 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             output_core_dims=[[]],
             output_dtypes=[np.float32],
         )
-        non_nan_vs30 = ~np.isnan(vs30)
-        is_in_taper = non_nan_vs30 & is_in_taper
+        non_nan_vs30 = ~np.isnan(vs30.values)
+        is_in_taper = non_nan_vs30[..., np.newaxis] & is_in_taper
 
         # Select a z-layer of the block.
         # The array [0] as the selection is important because it preserves the k
@@ -90,12 +126,12 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         reference_rock_layer = grid_like_at_depth(grid, depth_t)
 
         # Calculate bounding taper qualities using *only* the tomography.
-        # Calling squeeze here drops the phony K dimension kept around to
-        # calculate the qualities at the surface layer.
+        # Squeezing drops the phony K dimension kept around to calculate the
+        # qualities at the reference layer.
         logger.debug("Calculating taper qualities")
         taper_qualities = self.next_layer(
             reference_rock_layer, model_range=ModelRange.TOMOGRAPHY
-        ).squeeze()
+        ).squeeze(Coordinate.K, drop=True)
 
         ely_qualities = ely_vs_profile(
             safe_depth,
@@ -105,13 +141,15 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             depth_t=depth_t,
         )
 
-        # Get background for all points in this chunk (becomes the out buffer).
-        background = self.next_layer(grid, model_range=ModelRange.TOMOGRAPHY)
-
-        qualities.blend(
-            ely_qualities, background, out=background, where=is_in_taper.values
+        # The tomography becomes the out buffer.
+        background = (
+            tomography
+            if tomography is not None
+            else self.next_layer(grid, model_range=ModelRange.TOMOGRAPHY)
         )
+
+        qualities.blend(ely_qualities, background, out=background, where=is_in_taper)
         if basins is not None:
             qualities.blend(basins, background, out=background)
 
-        return background
+        return background, is_in_taper

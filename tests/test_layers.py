@@ -577,7 +577,10 @@ OFFSHORE_VS = 777.0
 
 
 class _OutcroppingBasinLayer(Layer):
-    """Terminal stub: a basin outcrops over ``i == 0`` but bottoms out at 50 m.
+    """Terminal stub: a basin outcrops over ``x < 0`` but bottoms out at 50 m.
+
+    The basin keys on ``x``, as a model does, rather than on the position in
+    the grid, since a layer may pass on only some of a chunk's columns.
 
     This is precisely the case the lateral veto exists for.  Below the basin
     bottom the basin is absent (``alpha == 0``), so alpha compositing on its
@@ -595,9 +598,7 @@ class _OutcroppingBasinLayer(Layer):
         from nzcvm.qualities import QualitiesSchema
 
         shape = grid.x.shape
-        in_basin = np.zeros(shape, dtype=bool)
-        in_basin[0] = True
-        in_basin &= grid.depth.values < BASIN_BOTTOM_DEPTH
+        in_basin = (grid.x.values < 0.0) & (grid.depth.values < BASIN_BOTTOM_DEPTH)
 
         background = 0.0 if model_range == ModelRange.BASINS else TOMO_VS
         vs = np.where(in_basin, BASIN_VS, background).astype(np.float32)
@@ -643,8 +644,16 @@ def _offshore_config() -> OffshoreBasinConfig:
 
 
 def _run_offshore(depth0: float) -> Qualities:
-    """Run the offshore layer over an entirely offshore grid at *depth0*."""
+    """Run the offshore layer over an entirely offshore grid at *depth0*.
+
+    The basin lies under the columns at ``i == 0``.
+    """
     grid = make_grid(nx=2, ny=2, nz=2, depth0=depth0)
+    grid["x"] = grid.x.copy(
+        data=np.broadcast_to(
+            np.array([-1.0, 1.0], np.float32)[:, None, None], (2, 2, 2)
+        ).copy()
+    )
     grid[Coordinate.COASTLINE] = (
         (Coordinate.I, Coordinate.J),
         np.full((2, 2), 5_000.0, dtype=np.float32),  # 5 km offshore everywhere
