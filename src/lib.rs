@@ -1,4 +1,5 @@
 pub mod barycentric;
+pub mod batch;
 pub mod blend;
 pub mod coastline;
 pub mod compact_bvh;
@@ -6,6 +7,7 @@ pub mod grid;
 pub mod mesh;
 pub mod model;
 pub mod model_tree;
+pub mod morton;
 pub mod quality;
 pub mod query;
 pub mod real;
@@ -16,11 +18,13 @@ use pyo3::prelude::*;
 
 #[pymodule]
 mod nzcvm {
+    use crate::batch::{self, Coordinates, Order};
     use crate::coastline::{Coastline, Segment};
     use crate::grid::StructuredGrid;
     use crate::mesh::MeshModel;
     use crate::model::{AnyField, DepthProfile, Interpolated, Profiled};
     use crate::model_tree::{ModelTree, TreeModel, Vertical};
+    use crate::morton;
     use crate::quality::Quality;
     use crate::query::Query;
     use crate::real::Real;
@@ -72,9 +76,10 @@ mod nzcvm {
         }
     }
 
-    /// Parameters controlling a vectorised query (priority range).
+    /// Parameters controlling a vectorised query (priority range and visiting
+    /// order).
     ///
-    /// Bundles `priority_lo` and `priority_hi` into a single object so that
+    /// Bundles them into a single object so that
     /// [`PyModelTree::query_many`] has a compact signature.
     #[pyclass(from_py_object)]
     // Not `Copy`: `from_py_object` extracts by calling `.clone()`, which
@@ -83,6 +88,7 @@ mod nzcvm {
     pub struct QueryParams {
         pub priority_lo: u8,
         pub priority_hi: u8,
+        pub order: Order,
     }
 
     #[pymethods]
@@ -95,11 +101,22 @@ mod nzcvm {
         ///     Inclusive priority bounds; only models whose priority falls in
         ///     ``[priority_lo, priority_hi]`` are queried.  Pass ``0, 255`` to
         ///     query all models.
+        /// sort :
+        ///     Whether to visit the points in a spatially coherent (Morton)
+        ///     order rather than the given one. ``None`` sorts large batches
+        ///     whose consecutive points lie far apart. The results are the
+        ///     same either way; only the speed differs.
         #[new]
-        pub fn new(priority_lo: u8, priority_hi: u8) -> Self {
+        #[pyo3(signature = (priority_lo, priority_hi, sort=None))]
+        pub fn new(priority_lo: u8, priority_hi: u8, sort: Option<bool>) -> Self {
             QueryParams {
                 priority_lo,
                 priority_hi,
+                order: match sort {
+                    None => Order::Auto,
+                    Some(true) => Order::Spatial,
+                    Some(false) => Order::Given,
+                },
             }
         }
     }
@@ -537,6 +554,7 @@ mod nzcvm {
         /// * `coords` – [`QueryCoordinates`] bundling the four `(N,)` float32
         ///   coordinate arrays.
         /// * `params` – priority bounds; use `QueryParams(0, 255)` for all models.
+        ///   Its visiting order decides only the speed: see [`batch::query_into`].
         ///
         /// The GIL is released during the hot loop so other Python threads
         /// can run concurrently.
@@ -548,8 +566,6 @@ mod nzcvm {
             coords: &QueryCoordinates,
             params: QueryParams,
         ) -> PyResult<()> {
-            let lo = params.priority_lo;
-            let hi = params.priority_hi;
             // Borrow all array views while the GIL is held.
             // The views hold no Python token so they are safe to use after detach.
             let x_ro = coords.x.bind(py).readonly();
@@ -576,19 +592,22 @@ mod nzcvm {
                     out.shape(),
                 )));
             }
-            let mut buf = out.as_array_mut();
+            let coords = Coordinates {
+                x: xs,
+                y: ys,
+                z: zs,
+                depth: depths,
+            };
+            let buf = out.as_array_mut();
             py.detach(|| {
-                azip!((mut lane in buf.rows_mut(), &xi in &xs, &yi in &ys, &zi in &zs, &di in &depths) {
-                    let pt = Point4::new(xi, yi, zi, di);
-                    if let Some(q) = self.inner.query(pt, None, lo, hi) {
-                        lane[0] = q.rho;
-                        lane[1] = q.vp;
-                        lane[2] = q.vs;
-                        lane[3] = q.qp;
-                        lane[4] = q.qs;
-                        lane[5] = q.alpha;
-                    }
-                });
+                batch::query_into(
+                    &self.inner,
+                    buf,
+                    &coords,
+                    params.priority_lo,
+                    params.priority_hi,
+                    params.order,
+                );
             });
             Ok(())
         }
@@ -642,6 +661,46 @@ mod nzcvm {
             });
         });
         Ok(out.into_pyarray(py))
+    }
+
+    /// Morton (Z-order) codes of integer cells.
+    ///
+    /// Bit ``b`` of ``a[i]`` goes to bit ``3b`` of code ``i``, of ``b[i]`` to
+    /// ``3b + 1`` and of ``c[i]`` to ``3b + 2``. Only the low 21 bits of each
+    /// coordinate count. See [`crate::morton::encode`].
+    ///
+    /// Parameters
+    /// ----------
+    /// a, b, c :
+    ///     ``(N,)`` uint64 cell coordinates.
+    ///
+    /// Returns
+    /// -------
+    /// numpy.ndarray
+    ///     ``(N,)`` uint64 codes, each below ``2**63``.
+    #[pyfunction]
+    pub fn morton_encode<'py>(
+        py: Python<'py>,
+        a: PyReadonlyArray1<u64>,
+        b: PyReadonlyArray1<u64>,
+        c: PyReadonlyArray1<u64>,
+    ) -> PyResult<Bound<'py, PyArray1<u64>>> {
+        let (a, b, c) = (a.as_array(), b.as_array(), c.as_array());
+        if b.len() != a.len() || c.len() != a.len() {
+            return Err(PyValueError::new_err(format!(
+                "a, b, c must have the same length; got a={}, b={}, c={}",
+                a.len(),
+                b.len(),
+                c.len(),
+            )));
+        }
+        let mut codes = Array1::<u64>::zeros(a.len());
+        py.detach(|| {
+            azip!((code in &mut codes, &a in &a, &b in &b, &c in &c) {
+                *code = morton::encode([a, b, c]);
+            });
+        });
+        Ok(codes.into_pyarray(py))
     }
 
     /// A structured grid of Cartesian nodes, interpolated bilinearly.
@@ -876,6 +935,7 @@ mod nzcvm {
         m.add_function(wrap_pyfunction!(coastline, m)?)?;
         m.add_function(wrap_pyfunction!(model_tree, m)?)?;
         m.add_function(wrap_pyfunction!(blend_many, m)?)?;
+        m.add_function(wrap_pyfunction!(morton_encode, m)?)?;
         m.add_class::<PyStructuredGrid>()?;
         m.add_function(wrap_pyfunction!(structured_grid, m)?)?;
         m.add_function(wrap_pyfunction!(adaptive_tin, m)?)?;

@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 from nzcvm.coordinates import Affine, affine, reflect_x, scale, translate
 from nzcvm.models.mesh import ModelType as CellModel
 from nzcvm.models.mesh import TetrahedralMesh, Vertical, make_mesh, mesh_encoding
+from nzcvm.nzcvm import morton_encode  # ty: ignore[unresolved-import]
 
 CRS_NZTM = CRS.from_epsg(2193)
 CRS_WGS = CRS.from_epsg(4326)
@@ -70,25 +71,6 @@ class TomographyModel:
     # Some models don't contain a qp/qs column, so prefill where that makes sense.
     qp: str = "qp"
     qs: str = "qs"
-
-
-# See https://www.forceflow.be/2013/10/07/morton-encodingdecoding-through-bit-interleaving-implementations/#%E2%80%9CMagic_Bits%E2%80%9D_method
-
-
-def split_by_3(a: np.ndarray) -> np.ndarray:
-    x = a & 0x1FFFFF
-    x = (x | x << 32) & 0x1F00000000FFFF
-    x = (x | x << 16) & 0x1F0000FF0000FF
-    x = (x | x << 8) & 0x100F00F00F00F00F
-    x = (x | x << 4) & 0x10C30C30C30C30C3
-    x = (x | x << 2) & 0x1249249249249249
-    return x
-
-
-def morton_map(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.ndarray:
-    map = np.zeros_like(x)
-    map |= split_by_3(x) | split_by_3(y) << 1 | split_by_3(z) << 2
-    return map
 
 
 def tet_connectivity(ni: int, nj: int, nk: int) -> np.ndarray:
@@ -185,12 +167,13 @@ def data_frame_to_mesh(
 
     naive_idx = tet_connectivity(nz, ny, nx)
 
-    z_idx, y_idx, x_idx = np.indices((nz, ny, nx), dtype=np.int64)
+    z_idx, y_idx, x_idx = np.indices((nz, ny, nx), dtype=np.uint64)
     z_flat = z_idx.flatten()
     y_flat = y_idx.flatten()
     x_flat = x_idx.flatten()
 
-    morton_codes = morton_map(z_flat, y_flat, x_flat)
+    # z takes the lowest bit of each triple of the code, then y, then x.
+    morton_codes = morton_encode(z_flat, y_flat, x_flat)
     morton_sorter = np.argsort(morton_codes)
 
     inverse_map = np.empty_like(morton_sorter)
