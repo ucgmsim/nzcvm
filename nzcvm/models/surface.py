@@ -10,6 +10,7 @@ one from a modeller-style HDF5 surface file, which holds 1-D ``latitude`` and
 ``longitude`` axes and 2-D scalar datasets indexed ``(latitude, longitude)``.
 """
 
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -38,6 +39,39 @@ logger = logging.getLogger(__name__)
 #: outside a :class:`Surface`.
 OUTSIDE_TOLERANCE = 1e-9
 
+#: The most nodes a lazily indexed surface reads as one block for a query, or
+#: :data:`SLICE_READ_NODES_PER_POINT` per point of the query if that's more.
+SLICE_READ_NODES = 1 << 20
+#: See :data:`SLICE_READ_NODES`.
+SLICE_READ_NODES_PER_POINT = 16
+
+
+@dataclass(frozen=True)
+class HeldNodes:
+    """A block of a surface's nodes, held in memory.
+
+    Attributes
+    ----------
+    values :
+        ``z(y, x)`` at the block's nodes, read-only.
+    y0, x0 :
+        Index, along each axis of the surface, of the block's first node.
+    """
+
+    values: np.ndarray
+    y0: int
+    x0: int
+
+    def covers(self, ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
+        """Whether the block contains the cell with lower corner ``(ix, iy)``."""
+        rows, columns = self.values.shape
+        return (
+            (ix >= self.x0)
+            & (ix < self.x0 + columns - 1)
+            & (iy >= self.y0)
+            & (iy < self.y0 + rows - 1)
+        )
+
 
 @dataclass
 class Surface:
@@ -48,16 +82,38 @@ class Surface:
     depth-below-surface coordinates to absolute elevations.
 
     A query maps its points into the surface's frame and finds each one's
-    cell from the coordinate indexes, then gathers the cell's corners with
-    one pointwise selection and interpolates bilinearly. A surface from
-    :meth:`load` is lazily indexed: the selection reads only the chunks
-    holding those corners.
+    cell from the coordinate indexes.  It then interpolates bilinearly
+    between the cell's corners.
+
+    A surface whose values are in memory gathers the corners from them.  A
+    surface from :meth:`load` is lazily indexed, so every query reads its
+    corners from the store again, decompressing each chunk it touches.  It
+    reads them as one block spanning the query's cells when that block is
+    small (see :data:`SLICE_READ_NODES`), or else as one pointwise
+    selection, which reads only the chunks holding a corner.  :meth:`hold`
+    reads a window of a lazy surface into memory once, so that queries
+    inside it don't read the store.
     """
 
     #: ``z(y, x)`` with increasing 1-D frame coordinates.
     values: xr.DataArray
     #: The affine map from NZTM into the frame, as a 2 x 3 matrix.
     frame: np.ndarray
+    #: Nodes kept in memory, or ``None``.  A surface whose *values* are in
+    #: memory keeps them all, and :meth:`hold` sets a window.
+    held: HeldNodes | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        # The array itself, not a copy, so this costs no memory. xarray has
+        # no public way to ask whether a variable is in memory without
+        # loading it (.data loads a lazy array), so this reads the private
+        # Variable._data. If xarray changes it, surfaces in memory fall back
+        # to the lazy read path, with the same results, and
+        # test_hold_of_a_surface_in_memory_is_itself fails.
+        if self.held is None and isinstance(self.values.variable._data, np.ndarray):
+            values = self.values.values.view()
+            values.flags.writeable = False
+            self.held = HeldNodes(values, 0, 0)
 
     @classmethod
     def from_dataset(cls, mesh: xr.Dataset) -> Self:
@@ -88,6 +144,55 @@ class Surface:
         # cache=False, or one read of the whole array would keep it all.
         dataset = xr.open_dataset(path, engine="zarr", chunks=None, cache=False)
         return cls.from_dataset(dataset)
+
+    def hold(self, bounds: tuple[float, float, float, float] | None = None) -> Self:
+        """This surface with the nodes covering *bounds* held in memory.
+
+        A query gathers the corners of cells inside the window from memory,
+        and reads only the rest from the store, so it gives the same values
+        at every point as it did before.  The window is read once, here,
+        and never changes, so any number of threads can query the surface
+        at once.
+
+        Parameters
+        ----------
+        bounds :
+            ``(xmin, ymin, xmax, ymax)`` in NZTM, such as a geometry's
+            ``bounds``.  The window spans the cells holding the box's
+            points, and a node more on each side.  If ``None``, hold every
+            node.
+
+        Returns
+        -------
+        Surface
+            A new surface over the same values, holding the window.  The
+            window takes the surface's item size per node: for the 30 m
+            float32 DEM, about 64 MiB for a box 120 km square.  This
+            surface comes back unchanged if it keeps all its nodes in
+            memory already, or if *bounds* has no finite corner, as an empty
+            geometry's don't.
+        """
+        z = self.values
+        if self.held is not None and self.held.values.shape == z.shape:
+            return self
+        if bounds is None:
+            rows = columns = slice(0, None)
+        else:
+            x_min, y_min, x_max, y_max = bounds
+            frame_x, frame_y = self.to_frame(
+                np.array([x_min, x_max, x_min, x_max], dtype=np.float64),
+                np.array([y_min, y_min, y_max, y_max], dtype=np.float64),
+            )
+            columns = _node_window(z.indexes["x"].to_numpy(), frame_x)
+            rows = _node_window(z.indexes["y"].to_numpy(), frame_y)
+            if columns.stop == columns.start or rows.stop == rows.start:
+                return self
+        # One basic read of the window alone.
+        values = np.ascontiguousarray(z.isel(y=rows, x=columns).values)
+        values.flags.writeable = False
+        return dataclasses.replace(
+            self, held=HeldNodes(values, rows.start, columns.start)
+        )
 
     def to_frame(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """NZTM points ``(x, y)`` in the surface's frame."""
@@ -186,7 +291,12 @@ class Surface:
             lower = np.clip(
                 index.get_indexer(position, method="pad"), 0, len(nodes) - 2
             )
-            fraction = (position - nodes[lower]) / (nodes[lower + 1] - nodes[lower])
+            # (position - start) / (end - start), in place in position.
+            start = nodes[lower]
+            fraction = np.subtract(position, start, out=position)
+            span = nodes[lower + 1]
+            span -= start
+            fraction /= span
             return lower, fraction
 
         ix, tx = cell("x", frame_x)
@@ -197,23 +307,63 @@ class Surface:
             | (ty < -OUTSIDE_TOLERANCE)
             | (ty > 1 + OUTSIDE_TOLERANCE)
         )
-        tx, ty = np.clip(tx, 0.0, 1.0), np.clip(ty, 0.0, 1.0)
-        corners = (
-            self.values.isel(
-                x=xr.DataArray(np.concatenate([ix, ix + 1, ix, ix + 1]), dims="point"),
-                y=xr.DataArray(np.concatenate([iy, iy, iy + 1, iy + 1]), dims="point"),
-            )
-            .values.reshape(4, -1)
-            .astype(np.float64)
-        )
-        weights = np.stack([(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty])
-        # Leave out a zero-weight corner so a NaN there (no data) doesn't
-        # blank a point on a valid node or on an edge between valid nodes.
-        z = np.where(weights == 0, 0.0, weights * corners).sum(axis=0)
+        np.clip(tx, 0.0, 1.0, out=tx)
+        np.clip(ty, 0.0, 1.0, out=ty)
+        corners = self._cell_corners(ix, iy)
+        rx, ry = 1 - tx, 1 - ty
+        terms = np.empty((4, tx.size))
+        weight = np.empty_like(tx)
+        for term, corner, (a, b) in zip(
+            terms, corners, ((rx, ry), (tx, ry), (rx, ty), (tx, ty)), strict=True
+        ):
+            np.multiply(a, b, out=weight)
+            np.multiply(weight, corner, out=term)
+            # Leave out a zero-weight corner so a NaN there (no data) doesn't
+            # blank a point on a valid node or on an edge between valid nodes.
+            term[weight == 0] = 0.0
+        # One reduction over a (4, n) array, which adds the corners in the
+        # order it always has.
+        z = terms.sum(axis=0)
         if not extrapolate:
             z[outside] = np.nan
         logger.debug("Query complete.")
-        return z.reshape(x.shape).astype(dtype)
+        return z.reshape(x.shape).astype(dtype, copy=False)
+
+    def _cell_corners(self, ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
+        """Values at the corners of the cells with lower corners ``(ix, iy)``.
+
+        Returns a ``(4, n)`` array whose rows are the corners at ``(ix, iy)``,
+        ``(ix + 1, iy)``, ``(ix, iy + 1)`` and ``(ix + 1, iy + 1)``.
+        """
+        held = self.held
+        if held is None:
+            return self._read_corners(ix, iy)
+        inside = held.covers(ix, iy)
+        if inside.all():
+            return _gather(held.values, ix - held.x0, iy - held.y0)
+        corners = np.empty((4, ix.size), dtype=self.values.dtype)
+        corners[:, inside] = _gather(
+            held.values, ix[inside] - held.x0, iy[inside] - held.y0
+        )
+        outside = ~inside
+        corners[:, outside] = self._read_corners(ix[outside], iy[outside])
+        return corners
+
+    def _read_corners(self, ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
+        """:meth:`_cell_corners`, read from :attr:`values`."""
+        x0, x1 = int(ix.min()), int(ix.max()) + 2
+        y0, y1 = int(iy.min()), int(iy.max()) + 2
+        if (x1 - x0) * (y1 - y0) <= max(
+            SLICE_READ_NODES, SLICE_READ_NODES_PER_POINT * ix.size
+        ):
+            # One basic read of the block spanning the cells.
+            block = self.values.isel(y=slice(y0, y1), x=slice(x0, x1)).values
+            return _gather(block, ix - x0, iy - y0)
+        # One pointwise selection, which reads only the chunks with a corner.
+        return self.values.isel(
+            x=xr.DataArray(np.concatenate([ix, ix + 1, ix, ix + 1]), dims="point"),
+            y=xr.DataArray(np.concatenate([iy, iy, iy + 1, iy + 1]), dims="point"),
+        ).values.reshape(4, -1)
 
     def __rich_console__(
         self, _console: Console, _options: ConsoleOptions
@@ -232,6 +382,42 @@ class Surface:
         tree.add(f"Bounds: [X: {x_min:.0f}-{x_max:.0f}, Y: {y_min:.0f}-{y_max:.0f}]")
         tree.add(f"Number of points in surface: {self.n_points:,}")
         yield tree
+
+
+def _node_window(nodes: np.ndarray, position: np.ndarray) -> slice:
+    """Nodes along an axis of every cell holding a *position*, and one more each side.
+
+    Parameters
+    ----------
+    nodes :
+        Increasing node coordinates along the axis.
+    position :
+        Frame coordinates along the axis, spanning the window.
+
+    Returns
+    -------
+    slice
+        The window's nodes, with a definite start.  It's empty if no
+        position is finite.
+    """
+    finite = position[np.isfinite(position)]
+    if finite.size == 0:
+        return slice(0, 0)
+    # The lower node of each end's cell, as a query finds it.
+    lower = np.searchsorted(nodes, [finite.min(), finite.max()], side="right") - 1
+    first, last = np.clip(lower, 0, len(nodes) - 2)
+    return slice(max(int(first) - 1, 0), min(int(last) + 3, len(nodes)))
+
+
+def _gather(values: np.ndarray, ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
+    """:meth:`Surface._cell_corners` from 2-D *values*, indexed from its first node."""
+    corners = np.empty((4, ix.size), dtype=values.dtype)
+    ix1, iy1 = ix + 1, iy + 1
+    corners[0] = values[iy, ix]
+    corners[1] = values[iy, ix1]
+    corners[2] = values[iy1, ix]
+    corners[3] = values[iy1, ix1]
+    return corners
 
 
 @dataclass
