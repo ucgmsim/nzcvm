@@ -12,6 +12,19 @@ from .core import DERIVED, LayerConfig
 
 @dataclass
 class VelocityModel1D(ConfigObject):
+    """One layer of the offshore 1-D velocity profile.
+
+    Attributes
+    ----------
+    bottom_depth :
+        Depth (m) of the layer's base, below which the next layer starts.
+        Not a thickness. The layer's top is the previous layer's
+        ``bottom_depth`` (0 for the shallowest), so an ``.fd_modfile``'s depth
+        column (km) converts by multiplying by 1000, without summing.
+    rho, vp, vs, qp, qs, alpha :
+        The layer's qualities.
+    """
+
     bottom_depth: NonNegativeFloat
     rho: PositiveFloat
     vp: PositiveFloat
