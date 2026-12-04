@@ -240,20 +240,29 @@ impl ModelTree {
     }
 }
 
+/// Whether `quality` is opaque enough that the blend stops at it.
+fn is_saturated(quality: &Quality) -> bool {
+    abs_diff_eq!(quality.alpha, ALPHA_SATURATED, epsilon = ALPHA_EPS)
+}
+
+/// Blend the hits of `iter`, in the order it yields them, under `quality`.
+///
+/// Stops at the first saturated quality, the starting one included, without
+/// advancing `iter` again: each advance of the priority-ray iterator locates
+/// the point in the next model, which a saturated result would discard.
 fn blend_accumulate(
     mut quality: Option<Quality>,
     iter: impl Iterator<Item = (u8, Quality)>,
 ) -> Option<Quality> {
+    if quality.as_ref().is_some_and(is_saturated) {
+        return quality;
+    }
     for (_, q) in iter {
-        quality = Some(match quality {
-            None => q,
-            Some(current) => {
-                if abs_diff_eq!(current.alpha, ALPHA_SATURATED, epsilon = ALPHA_EPS) {
-                    return Some(current);
-                }
-                current.blend(&q)
-            }
-        });
+        let next = quality.map_or(q, |current| current.blend(&q));
+        if is_saturated(&next) {
+            return Some(next);
+        }
+        quality = Some(next);
     }
     quality
 }
@@ -281,14 +290,14 @@ impl Query for ModelTree {
         // full traversals (~2× a normal query).  Separating them would require
         // a single combined iterator; the current split keeps the hot paths
         // simpler and this diagnostic path is never on the critical path.
+        // The hits are counted on the full traversal: the blend stops at the
+        // saturating one, so counting its hits would depend on alphas.
         let mut iter = priority_ray_stats_iterator(&self.bvh_tree, &self.models, point, 0.0, 255.0);
-        for _ in iter.by_ref() {}
+        let hit_count = iter.by_ref().count();
         let outer_stats = iter.stats;
-        let mut hit_count = 0;
         let quality = blend_accumulate(
             None,
-            priority_ray_iterator(&self.bvh_tree, &self.models, point, 0.0, 255.0)
-                .inspect(|_| hit_count += 1),
+            priority_ray_iterator(&self.bvh_tree, &self.models, point, 0.0, 255.0),
         );
         QueryStats {
             aabb_tests: outer_stats.aabb_tests,
@@ -313,9 +322,7 @@ impl Query for ModelTree {
             blended = Some(match blended {
                 None => q,
                 Some(ref current) => {
-                    if abs_diff_eq!(current.alpha, ALPHA_SATURATED, epsilon = ALPHA_EPS)
-                        && termination.is_none()
-                    {
+                    if is_saturated(current) && termination.is_none() {
                         termination = Some(i);
                     }
                     // Intentionally continue blending past saturation so that
@@ -338,8 +345,11 @@ impl Query for ModelTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
     use approx::assert_relative_eq;
     use nalgebra::{Point3, Point4};
+    use proptest::prelude::*;
 
     use crate::mesh::MeshModel;
     use crate::model::{Constant, Interpolated};
@@ -528,6 +538,20 @@ mod tests {
         assert!(stats.output.is_some());
     }
 
+    /// `hit_count` counts every model containing the point, including those
+    /// below the one the blend stops at.
+    #[test]
+    fn test_query_stats_counts_hits_past_saturation() {
+        let tree = ModelTree::new(vec![
+            cube_mesh(0, 5.0, 1.0),
+            cube_mesh(1, 6.0, 1.0),
+            cube_mesh(2, 7.0, 1.0),
+        ]);
+        let stats = tree.query_stats(PT);
+        assert_eq!(stats.hit_count, 3);
+        assert_eq!(stats.output.unwrap().rho, 5.0);
+    }
+
     #[test]
     fn test_query_explain() {
         let tree = ModelTree::new(vec![cube_mesh(0, 5.0, 0.5), cube_mesh(1, 10.0, 1.0)]);
@@ -569,6 +593,211 @@ mod tests {
             42.0,
             epsilon = 1e-4
         );
+    }
+
+    /// `blend_accumulate` as it was before it stopped at saturation: it
+    /// tested the running quality only when the next hit arrived, so it
+    /// advanced the iterator once past the saturating hit.
+    fn blend_accumulate_reference(
+        mut quality: Option<Quality>,
+        iter: impl Iterator<Item = (u8, Quality)>,
+    ) -> Option<Quality> {
+        for (_, q) in iter {
+            quality = Some(match quality {
+                None => q,
+                Some(current) => {
+                    if abs_diff_eq!(current.alpha, ALPHA_SATURATED, epsilon = ALPHA_EPS) {
+                        return Some(current);
+                    }
+                    current.blend(&q)
+                }
+            });
+        }
+        quality
+    }
+
+    /// Opacities on both sides of every threshold the blend tests.
+    fn alpha() -> impl Strategy<Value = Real> {
+        prop_oneof![
+            Just(0.0 as Real),
+            Just(1.0 as Real),
+            Just(Real::NAN),
+            Just(1.0 - ALPHA_EPS),
+            Just(1.0 + ALPHA_EPS),
+            (1.0 - 2.0 * ALPHA_EPS)..(1.0 + 2.0 * ALPHA_EPS),
+            (0.0 as Real)..1.0,
+        ]
+    }
+
+    fn field() -> impl Strategy<Value = Real> {
+        prop_oneof![
+            8 => (0.0 as Real)..10_000.0,
+            1 => Just(0.0 as Real),
+            1 => Just(Real::NAN),
+        ]
+    }
+
+    fn quality() -> impl Strategy<Value = Quality> {
+        (field(), field(), field(), field(), field(), alpha()).prop_map(
+            |(rho, vp, vs, qp, qs, alpha)| Quality {
+                rho,
+                vp,
+                vs,
+                qp,
+                qs,
+                alpha,
+            },
+        )
+    }
+
+    /// An iterator that counts how many times it is advanced.
+    struct Counted<'a, I> {
+        inner: I,
+        advances: &'a Cell<usize>,
+    }
+
+    impl<I: Iterator> Iterator for Counted<'_, I> {
+        type Item = I::Item;
+
+        fn next(&mut self) -> Option<I::Item> {
+            self.advances.set(self.advances.get() + 1);
+            self.inner.next()
+        }
+    }
+
+    proptest! {
+        /// Stopping at saturation returns, bit for bit, what blending until
+        /// the next hit did, for any stack of hits and any starting quality.
+        #[test]
+        fn prop_blend_accumulate_matches_reference(
+            existing in proptest::option::of(quality()),
+            hits in proptest::collection::vec(quality(), 0..6),
+        ) {
+            // Compared as bits, so NaNs compare equal to themselves.
+            let bits = |quality: Option<Quality>| {
+                quality.map(|q| [q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha].map(Real::to_bits))
+            };
+            let hits: Vec<(u8, Quality)> = hits.into_iter().map(|q| (0, q)).collect();
+            prop_assert_eq!(
+                bits(blend_accumulate(existing, hits.iter().copied())),
+                bits(blend_accumulate_reference(existing, hits.iter().copied())),
+            );
+        }
+
+        /// The iterator is advanced up to the first saturated running
+        /// quality and no further, and to its end if none saturates.
+        #[test]
+        fn prop_blend_accumulate_stops_at_saturation(
+            existing in proptest::option::of(quality()),
+            hits in proptest::collection::vec(quality(), 0..6),
+        ) {
+            // Where the reference saturates: 0 for `existing`, k for the
+            // running quality after the k-th hit.
+            let mut running = existing;
+            let mut saturated_at = running.as_ref().is_some_and(is_saturated).then_some(0);
+            for (k, q) in hits.iter().enumerate() {
+                if saturated_at.is_some() {
+                    break;
+                }
+                let next = running.map_or(*q, |c| c.blend(q));
+                if is_saturated(&next) {
+                    saturated_at = Some(k + 1);
+                }
+                running = Some(next);
+            }
+
+            let advances = Cell::new(0);
+            let iter = Counted {
+                inner: hits.iter().map(|&q| (0, q)),
+                advances: &advances,
+            };
+            blend_accumulate(existing, iter);
+            // Without saturation the final advance is the one returning `None`.
+            prop_assert_eq!(advances.get(), saturated_at.unwrap_or(hits.len() + 1));
+        }
+    }
+
+    /// A model stub that counts its point-location calls.
+    struct CountingModel {
+        priority: u8,
+        quality: Quality,
+        locations: Cell<usize>,
+        node_index: usize,
+    }
+
+    impl Contains<Real, 4, (u8, Quality)> for CountingModel {
+        fn contains(&self, _: &Point4<Real>) -> Option<(u8, Quality)> {
+            self.locations.set(self.locations.get() + 1);
+            Some((self.priority, self.quality))
+        }
+    }
+
+    impl Bounded<Real, 4> for CountingModel {
+        fn aabb(&self) -> Aabb<Real, 4> {
+            let p = self.priority as Real;
+            Aabb::with_bounds(
+                Point::<Real, 4>::from([0.0, 0.0, 0.0, p]),
+                Point::<Real, 4>::from([1.0, 1.0, 1.0, p + PRIORITY_AABB_EXTENT]),
+            )
+        }
+    }
+
+    impl BHShape<Real, 4> for CountingModel {
+        fn set_bh_node_index(&mut self, index: usize) {
+            self.node_index = index;
+        }
+
+        fn bh_node_index(&self) -> usize {
+            self.node_index
+        }
+    }
+
+    /// Through the priority-ray iterator, a query that saturates in its
+    /// first model locates the point in no other model.
+    #[test]
+    fn test_saturated_hit_locates_no_further_model() {
+        let model = |priority, alpha| CountingModel {
+            priority,
+            quality: Quality {
+                rho: priority as Real,
+                vp: 1.0,
+                vs: 1.0,
+                qp: 1.0,
+                qs: 1.0,
+                alpha,
+            },
+            locations: Cell::new(0),
+            node_index: 0,
+        };
+        let locations = |models: &[CountingModel]| -> Vec<usize> {
+            models.iter().map(|m| m.locations.get()).collect()
+        };
+
+        // Translucent, then opaque, then two models the blend never reaches.
+        let mut models = vec![model(3, 1.0), model(0, 0.5), model(2, 1.0), model(1, 1.0)];
+        let bvh = Bvh::build(&mut models);
+        let q =
+            blend_accumulate(None, priority_ray_iterator(&bvh, &models, PT, 0.0, 255.0)).unwrap();
+        assert_eq!(q.alpha, 1.0);
+        // Priorities 0 and 1 are located; 2 and 3 are not.
+        assert_eq!(locations(&models), vec![0, 1, 0, 1]);
+
+        // An opaque starting quality locates the point in no model at all.
+        for m in &models {
+            m.locations.set(0);
+        }
+        let existing = Some(Quality {
+            alpha: 1.0,
+            ..models[0].quality
+        });
+        assert_eq!(
+            blend_accumulate(
+                existing,
+                priority_ray_iterator(&bvh, &models, PT, 0.0, 255.0),
+            ),
+            existing
+        );
+        assert_eq!(locations(&models), vec![0; 4]);
     }
 
     /// Each model reads the vertical coordinate its mesh uses: an elevation

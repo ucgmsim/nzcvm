@@ -1,10 +1,12 @@
 use criterion::{
     AxisScale, BenchmarkId, Criterion, PlotConfiguration, criterion_group, criterion_main,
 };
-use nalgebra::Point3;
+use nalgebra::{Point3, Point4};
 use nzcvm::mesh::MeshModel;
 use nzcvm::model::Interpolated;
+use nzcvm::model_tree::{ModelTree, TreeModel, Vertical};
 use nzcvm::quality::Quality;
+use nzcvm::query::Query;
 use nzcvm::real::Real;
 use pprof::criterion::{Output, PProfProfiler};
 use std::hint::black_box;
@@ -78,12 +80,73 @@ fn bench_mesh_queries(c: &mut Criterion) {
     group.finish();
 }
 
+/// A regular `n`³ grid mesh with unit spacing, offset by `origin`.
+fn grid_mesh(n: usize, origin: Real, alpha: Real) -> MeshModel<Interpolated> {
+    let vertices = (0..n * n * n)
+        .map(|idx| {
+            let (i, j, k) = (idx / (n * n), (idx / n) % n, idx % n);
+            Point3::new(i as Real, j as Real, k as Real).map(|c| c + origin)
+        })
+        .collect();
+    MeshModel::curvilinear_mesh(
+        vertices,
+        vec![
+            Quality {
+                alpha,
+                ..mock_quality()
+            };
+            n * n * n
+        ],
+        (n, n, n),
+        |i, j, k| k + j * n + i * n * n,
+    )
+    .unwrap_or_else(|_| panic!("mesh construction failed"))
+}
+
+fn tree_model(model: MeshModel<Interpolated>, priority: u8) -> TreeModel {
+    let bounds = model.aabb3();
+    TreeModel::new(
+        model.into_any(),
+        priority,
+        String::new(),
+        Vertical::Elevation,
+        bounds,
+    )
+}
+
+/// A small opaque "basin" over a larger "tomography", the overlap the
+/// `ModelTree` blend stops early on. A point in the basin should cost about
+/// one basin lookup, not a basin and a tomography lookup.
+///
+/// The tomography is 48³ (about 0.5M tetrahedra, built in well under a
+/// second): large enough that its lookup dominates, small enough to keep
+/// this group's setup cheap next to `Mesh_Point_Query`.
+fn bench_tree_queries(c: &mut Criterion) {
+    let mut group = c.benchmark_group("Tree_Point_Query");
+    // The basin spans [10, 29]³ inside the tomography's [0, 47]³.
+    let tree = ModelTree::new(vec![
+        tree_model(grid_mesh(20, 10.0, 1.0), 0),
+        tree_model(grid_mesh(48, 0.0, 1.0), 1),
+    ]);
+    let queries = [
+        ("opaque_overlap", Point4::new(20.3, 20.6, 20.2, 0.0)),
+        ("background_only", Point4::new(38.3, 38.6, 38.2, 0.0)),
+    ];
+    for (name, query) in queries {
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(tree.query(black_box(query), None, 0, 255)))
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
         .with_profiler(PProfProfiler::new(500, Output::Flamegraph(None)));
     targets =
         bench_mesh_queries,
+        bench_tree_queries,
 
 }
 
