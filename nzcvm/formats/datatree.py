@@ -2,6 +2,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+# Importing hdf5plugin registers its HDF5 filters for every reader in the
+# process, such as surfaces and meshes compressed with them, not only for
+# the netCDF writer below.
 import hdf5plugin
 import shapely
 import xarray as xr
