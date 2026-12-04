@@ -15,6 +15,7 @@ library's responsibility.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -237,26 +238,38 @@ def test_in_choices_rejects_non_member() -> None:
 
 
 @pytest.mark.parametrize(
-    "validator, value, msg",
+    "factory, arg, value, msg",
     [
-        (gt(5), 5, "Must be strictly greater than 5, got 5"),
-        (ge(5), 4, "Must be greater than or equal to 5, got 4"),
-        (lt(5), 5, "Must be strictly less than 5, got 5"),
-        (le(5), 6, "Must be less than or equal to 5, got 6"),
-        (min_len(3), "ab", "Minimum allowed length/size is 3, got length 2"),
-        (max_len(2), "abc", "Maximum allowed length/size is 2, got length 3"),
+        (gt, 5, 5, "Must be strictly greater than 5, got 5"),
+        (ge, 5, 4, "Must be greater than or equal to 5, got 4"),
+        (lt, 5, 5, "Must be strictly less than 5, got 5"),
+        (le, 5, 6, "Must be less than or equal to 5, got 6"),
+        (min_len, 3, "ab", "Minimum allowed length/size is 3, got length 2"),
+        (max_len, 2, "abc", "Maximum allowed length/size is 2, got length 3"),
         (
-            regex(r"^\d+$"),
+            regex,
+            r"^\d+$",
             "abc",
             "String does not match the required pattern: r'^\\d+$'",
         ),
-        (in_choices(["a"]), "z", "Value must be one of {'a'}, got 'z'"),
+        (in_choices, ["a"], "z", "Value must be one of {'a'}, got 'z'"),
     ],
 )
-def test_validator_errors_state_limit_and_value(validator, value, msg) -> None:
+def test_validator_errors_state_limit_and_value(factory, arg, value, msg) -> None:
+    # Build the validator inside the test, not at collection time, so the
+    # factory call (and the closure it returns) is exercised by this test.
+    validator = factory(arg)
     with pytest.raises(ValueError) as excinfo:
         validator(value)
     assert str(excinfo.value) == msg
+
+
+def test_regex_uses_precompiled_pattern_and_its_flags() -> None:
+    validator = regex(re.compile(r"^abc$", re.IGNORECASE))
+    assert validator("ABC") == "ABC"
+    with pytest.raises(ValueError) as excinfo:
+        validator("abcd")
+    assert str(excinfo.value) == "String does not match the required pattern: r'^abc$'"
 
 
 # ---------------------------------------------------------------------------
