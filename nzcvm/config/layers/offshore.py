@@ -1,10 +1,12 @@
 from dataclasses import dataclass, field
+from typing import Annotated
 
 from nzcvm.config.core import ConfigObject
 from nzcvm.config.validation import (
     NonNegativeFloat,
     PositiveFloat,
     UnitIntervalFloat,
+    min_len,
 )
 
 from .core import DERIVED, LayerConfig
@@ -56,10 +58,11 @@ class OffshoreBasinConfig(LayerConfig):
     basin_depth :
         List of :class:`DepthModel` entries mapping offshore distance (m) to
         basin bottom depth (m).  The layer interpolates the taper depth at any
-        given distance from this table.
+        given distance from this table.  Must not be empty.
     model :
         Ordered list of :class:`VelocityModel1D` entries defining the
-        velocity-depth profile used in the offshore region.
+        velocity-depth profile used in the offshore region.  Must not be
+        empty.
 
     Examples
     --------
@@ -75,8 +78,8 @@ class OffshoreBasinConfig(LayerConfig):
         ]
     """
 
-    basin_depth: list[DepthModel]
-    model: list[VelocityModel1D]
+    basin_depth: Annotated[list[DepthModel], min_len(1)]
+    model: Annotated[list[VelocityModel1D], min_len(1)]
     type: str = "offshore"
     requires: list[str] = field(
         default_factory=lambda: ["coastline"], init=False, metadata=DERIVED

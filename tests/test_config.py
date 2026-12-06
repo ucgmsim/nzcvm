@@ -32,7 +32,7 @@ from nzcvm.config.grids.regular import RegularGridConfig
 from nzcvm.config.layers.clamp import Bound, ClampLayerConfig, Floor
 from nzcvm.config.layers.core import LayerConfig
 from nzcvm.config.layers.ely import ElyLayerConfig
-from nzcvm.config.layers.offshore import VelocityModel1D
+from nzcvm.config.layers.offshore import OffshoreBasinConfig, VelocityModel1D
 from nzcvm.config.metadata import ModelMetadata
 from nzcvm.config.validation import (
     CRSStrategy,
@@ -700,6 +700,43 @@ def test_velocity_model_1d_rejects_equal_vp_vs() -> None:
             qs=50.0,
             alpha=1.0,
         )
+
+
+_OFFSHORE_MODEL_ENTRY = {
+    "bottom_depth": 100.0,
+    "rho": 1820,
+    "vp": 1720,
+    "vs": 500,
+    "qp": 100.0,
+    "qs": 50.0,
+    "alpha": 1.0,
+}
+_OFFSHORE_DEPTH_ENTRY = {"distance": 0.0, "bottom_depth": 50.0}
+
+
+@pytest.mark.parametrize("empty_field", ["model", "basin_depth"])
+def test_offshore_basin_config_rejects_empty_lists(empty_field: str) -> None:
+    raw = {
+        "type": "offshore",
+        "model": [_OFFSHORE_MODEL_ENTRY],
+        "basin_depth": [_OFFSHORE_DEPTH_ENTRY],
+    }
+    raw[empty_field] = []
+    with pytest.raises(InvalidFieldValue) as excinfo:
+        OffshoreBasinConfig.from_dict(raw)
+    assert excinfo.value.field_name == empty_field
+
+
+def test_offshore_basin_config_accepts_non_empty_lists() -> None:
+    config = OffshoreBasinConfig.from_dict(
+        {
+            "type": "offshore",
+            "model": [_OFFSHORE_MODEL_ENTRY],
+            "basin_depth": [_OFFSHORE_DEPTH_ENTRY],
+        }
+    )
+    assert len(config.model) == 1
+    assert len(config.basin_depth) == 1
 
 
 # ---------------------------------------------------------------------------
