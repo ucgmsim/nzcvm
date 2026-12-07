@@ -7,7 +7,9 @@
 //! still in cache. Grid chunks (k fastest) and faults (along strike) arrive
 //! in such an order already. Scattered points, such as a list of sites, do
 //! not, and [`query_into`] can visit those in Morton (Z-order) order
-//! instead, writing each result to its own row.
+//! instead, writing each result to its own row. Consecutive queries that land
+//! in the same simplex of a model's mesh, or close by, also skip most of the
+//! mesh's BVH: see [`Hint`](crate::hint::Hint).
 
 use bvh::aabb::Aabb;
 use nalgebra::Point4;
@@ -49,7 +51,9 @@ impl Coordinates<'_> {
 /// the rows of misses as they are.
 ///
 /// With `sort`, the points are queried in [`morton_order`], and otherwise in
-/// the caller's order. The output is the same, bit for bit, either way.
+/// the caller's order. The output is the same, bit for bit, either way, and
+/// the same as [`Query::query`] gives point by point: each query starts from
+/// where the one before found its point ([`Query::batch_query`]).
 pub fn query_into<Q: Query>(
     tree: &Q,
     mut out: ArrayViewMut2<Real>,
@@ -60,6 +64,7 @@ pub fn query_into<Q: Query>(
 ) {
     let n = coords.len();
     let permutation = sort.then(|| morton_order(coords.keys()));
+    let mut query = tree.batch_query();
     // Blocks of points: their indices, and their coordinates. In Morton
     // order the coordinates of a block are read ahead of its queries, so
     // their cache misses overlap: on 1e6 scattered points of the synthetic
@@ -87,7 +92,7 @@ pub fn query_into<Q: Query>(
         // Rows scatter by `block`, so `out` is indexed rather than zipped.
         // A miss leaves its row as it is, as `query_many` promises Python.
         azip!((&pt in &*points, &i in block) {
-            if let Some(q) = tree.query(pt, None, lo, hi) {
+            if let Some(q) = query(pt, None, lo, hi) {
                 out.row_mut(i).assign(&aview1(&[q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha]));
             }
         });
@@ -190,7 +195,7 @@ fn is_finite(p: &[f64; 3]) -> bool {
 mod tests {
     use super::*;
     use nalgebra::Point3;
-    use ndarray::Array2;
+    use ndarray::{Array2, s};
     use proptest::prelude::*;
 
     use crate::mesh::MeshModel;
@@ -277,15 +282,64 @@ mod tests {
         }
     }
 
-    /// `out` after querying `batch`, sorted or not, as bits, from a buffer
-    /// prefilled with a distinct pattern so untouched rows show.
-    fn query_bits(tree: &ModelTree, batch: &Array2<Real>, sort: bool) -> Vec<u64> {
-        let n = batch.nrows();
-        let mut out = Array2::from_shape_fn((n, 6), |(i, c)| -((i * 6 + c) as Real) - 0.25);
-        query_into(tree, out.view_mut(), &coordinates(batch), 0, 255, sort);
+    /// Batches of grid columns, k fastest: from a grid node of the models
+    /// as often as not, down in steps of a whole, half, quarter or other
+    /// part of their spacing, so many points sit on their nodes, edges and
+    /// faces.
+    fn columns(max: usize) -> impl Strategy<Value = Array2<Real>> {
+        let column = (
+            coordinate(),
+            coordinate(),
+            coordinate(),
+            prop_oneof![
+                prop::sample::select(vec![1.0 as Real, 0.5, 0.25, -0.25]),
+                -1.0 as Real..1.0,
+            ],
+            1usize..40,
+            prop::sample::select(vec![0.0 as Real, 0.5, -1.0]),
+        )
+            .prop_map(|(x, y, z, dz, n, depth)| {
+                (0..n)
+                    .map(|k| {
+                        let z = z + k as Real * dz;
+                        [x, y, z, z + depth]
+                    })
+                    .collect::<Vec<_>>()
+            });
+        prop::collection::vec(column, 0..max).prop_map(|columns| Array2::from(columns.concat()))
+    }
+
+    /// A buffer for `n` points' results, prefilled with a distinct pattern
+    /// so untouched rows show.
+    fn prefilled(n: usize) -> Array2<Real> {
+        Array2::from_shape_fn((n, 6), |(i, c)| -((i * 6 + c) as Real) - 0.25)
+    }
+
+    fn bits(out: &Array2<Real>) -> Vec<u64> {
         // A no-op under `high_precision`, where `Real` is `f64`.
         #[allow(clippy::useless_conversion)]
         out.iter().map(|v| u64::from(v.to_bits())).collect()
+    }
+
+    /// `out` after querying `batch`, sorted or not, as bits.
+    fn query_bits(tree: &ModelTree, batch: &Array2<Real>, sort: bool) -> Vec<u64> {
+        let mut out = prefilled(batch.nrows());
+        query_into(tree, out.view_mut(), &coordinates(batch), 0, 255, sort);
+        bits(&out)
+    }
+
+    /// The same from [`Query::query`], point by point, without hints.
+    fn plain_bits(tree: &ModelTree, batch: &Array2<Real>) -> Vec<u64> {
+        let mut out = prefilled(batch.nrows());
+        for (mut row, p) in out.rows_mut().into_iter().zip(batch.rows()) {
+            let point = Point4::new(p[0], p[1], p[2], p[3]);
+            if let Some(q) = tree.query(point, None, 0, 255) {
+                for (v, q) in row.iter_mut().zip([q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha]) {
+                    *v = q;
+                }
+            }
+        }
+        bits(&out)
     }
 
     fn is_permutation(permutation: &[usize], n: usize) -> bool {
@@ -310,11 +364,28 @@ mod tests {
     }
 
     proptest! {
-        /// Sorting writes the same bits, to hits and misses alike.
+        /// Sorted or not, the batch query writes the bits the plain
+        /// point-by-point query does, to hits and misses alike.
         #[test]
         fn prop_order_does_not_change_the_output(batch in batch(300)) {
             let tree = tree();
-            prop_assert_eq!(query_bits(&tree, &batch, true), query_bits(&tree, &batch, false));
+            let plain = plain_bits(&tree, &batch);
+            for sort in [true, false] {
+                prop_assert_eq!(&query_bits(&tree, &batch, sort), &plain);
+            }
+        }
+
+        /// So too for grid columns, where the hints are used, and with the
+        /// points reversed, so each follows a different point.
+        #[test]
+        fn prop_hints_do_not_change_the_output(batch in columns(20)) {
+            let tree = tree();
+            let plain = plain_bits(&tree, &batch);
+            for sort in [true, false] {
+                prop_assert_eq!(&query_bits(&tree, &batch, sort), &plain);
+            }
+            let reversed = batch.slice(s![..;-1, ..]).to_owned();
+            prop_assert_eq!(query_bits(&tree, &reversed, false), plain_bits(&tree, &reversed));
         }
 
         #[test]

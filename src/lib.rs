@@ -4,6 +4,7 @@ pub mod blend;
 pub mod coastline;
 pub mod compact_bvh;
 pub mod grid;
+pub mod hint;
 pub mod mesh;
 pub mod model;
 pub mod model_tree;
@@ -549,7 +550,8 @@ mod nzcvm {
         /// * `coords` – [`QueryCoordinates`] bundling the four `(N,)` float32
         ///   coordinate arrays.
         /// * `params` – priority bounds; use `QueryParams(0, 255)` for all models.
-        ///   Its visiting order decides only the speed: see [`batch::query_into`].
+        ///   Its visiting order decides only the speed: see
+        ///   [`batch::query_into`].
         ///
         /// The GIL is released during the hot loop so other Python threads
         /// can run concurrently.
