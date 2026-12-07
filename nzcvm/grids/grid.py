@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Literal, Self
 
 import numpy as np
+import numpy.typing as npt
 import shapely
 import xarray as xr
 from xarray_dataclasses import AsDataset, Attr, Coord, Data, DataOptions
@@ -97,8 +98,8 @@ class ColumnSubset:
         Number of levels kept from the top of each column.
     """
 
-    i: np.ndarray
-    j: np.ndarray
+    i: npt.NDArray[np.intp]
+    j: npt.NDArray[np.intp]
     levels: int
 
     @classmethod
