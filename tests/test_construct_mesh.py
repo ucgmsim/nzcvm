@@ -482,11 +482,38 @@ def test_each_layer_needs_its_own_options(tmp_path: Path) -> None:
     [
         ("rho=1,vp=2,vs=3,qp=4", "exactly"),
         ("no/such/model.fd_modfile", "No 1-D model file"),
+        ("rho=1,vp=2,vs=3,qp=4,qs", "Can't read uniform qualities"),
+        ("rho=1,vp=2,vs=3,qp=4,qs=abc", "Can't read uniform qualities"),
+        ("rho=1,vp=2,vs=3,qp=4,qs=5,", "Can't read uniform qualities"),
     ],
 )
 def test_read_model_rejects_bad_specs(spec: str, message: str) -> None:
     with pytest.raises(typer.BadParameter, match=message):
         construct_mesh.read_model(spec)
+
+
+@pytest.mark.parametrize("layer_bottoms", ["100,abc", "100,200,"])
+def test_main_rejects_bad_layer_bottoms(tmp_path: Path, layer_bottoms: str) -> None:
+    from typer.testing import CliRunner
+
+    path = tmp_path / "surface.h5"
+    path.touch()
+    result = CliRunner().invoke(
+        construct_mesh.app,
+        [
+            "main",
+            *map(str, (path, path, path, path)),
+            *("--topography", str(path)),
+            *("--output", str(tmp_path / "out.zarr")),
+            *("--priority", "1"),
+            *("--model", "rho=2000,vp=2000,vs=800,qp=80,qs=40"),
+            *("--layer-bottoms", layer_bottoms),
+        ],
+    )
+    assert result.exit_code == 2
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Invalid value" in result.output
+    assert "comma-separated" in result.output
 
 
 def test_read_model_reads_uniform_qualities() -> None:

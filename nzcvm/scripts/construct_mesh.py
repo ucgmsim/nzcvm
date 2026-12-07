@@ -814,13 +814,23 @@ def read_model(spec: str, layer_bottoms: Sequence[float] | None = None) -> pd.Da
         gives a file along with *layer_bottoms*.
     """
     if "=" in spec:
-        pairs = dict(pair.split("=", 1) for pair in spec.split(","))
+        try:
+            pairs = dict(pair.split("=", 1) for pair in spec.split(","))
+        except ValueError as e:
+            raise typer.BadParameter(
+                f"Can't read uniform qualities from {spec!r}: give each as key=value."
+            ) from e
         if sorted(pairs) != sorted(UNIFORM_QUALITIES):
             raise typer.BadParameter(
                 f"A uniform model needs exactly {', '.join(UNIFORM_QUALITIES)}, "
                 f"got {spec!r}."
             )
-        qualities = {key: float(value) for key, value in pairs.items()}
+        try:
+            qualities = {key: float(value) for key, value in pairs.items()}
+        except ValueError as e:
+            raise typer.BadParameter(
+                f"Can't read uniform qualities from {spec!r}: {e}"
+            ) from e
         return uniform_model(**qualities, layer_bottoms=layer_bottoms)
     if layer_bottoms is not None:
         raise typer.BadParameter("--layer-bottoms only applies to a uniform model.")
@@ -1106,11 +1116,17 @@ def main(
                 f"{len(surfaces)} surfaces make {n_layers} layer(s), but "
                 f"--{name} is given {len(values)} time(s)."
             )
-    bottoms = (
-        None
-        if layer_bottoms is None
-        else [float(depth) for depth in layer_bottoms.split(",")]
-    )
+    try:
+        bottoms = (
+            None
+            if layer_bottoms is None
+            else [float(depth) for depth in layer_bottoms.split(",")]
+        )
+    except ValueError as e:
+        raise typer.BadParameter(
+            f"Can't read --layer-bottoms {layer_bottoms!r} as comma-separated "
+            f"depths: {e}"
+        ) from e
     models = [read_model(spec, bottoms) for spec in model]
 
     inner, region = basin_polygon(bounds, simplification, smoothing, coastline)
