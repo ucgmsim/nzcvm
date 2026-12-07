@@ -170,17 +170,19 @@ class ColumnSubset:
         column, _, level = np.nonzero(
             where.transpose(Coordinate.I, Coordinate.J, Coordinate.K).values
         )
-        point = {
+        level = xr.DataArray(level, dims="point")
+        subset_point = {
             Coordinate.I: xr.DataArray(column, dims="point"),
             Coordinate.J: 0,
-            Coordinate.K: xr.DataArray(level, dims="point"),
+            Coordinate.K: level,
         }
-        chunk_point = point | {
+        chunk_point = {
             Coordinate.I: xr.DataArray(self.i[column], dims="point"),
             Coordinate.J: xr.DataArray(self.j[column], dims="point"),
+            Coordinate.K: level,
         }
         for name, array in values.data_vars.items():
-            out[name][chunk_point] = array.isel(point)
+            out[name][chunk_point] = array.isel(subset_point)
 
 
 def grid_like_at_depth(grid: Grid, depth: float) -> Grid:

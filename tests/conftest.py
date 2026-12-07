@@ -235,3 +235,14 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         [pytest.param(p, marks=pytest.mark.real_data) for p in paths],
         ids=[p.stem for p in paths],
     )
+
+
+def assert_columns_independent(
+    layer: Layer, grid: Grid, model_range: ModelRange = ModelRange.ALL
+) -> None:
+    """Assert each column of *grid* gets from *layer* what it gets alone."""
+    result = layer(grid, model_range)
+    for i in range(grid.sizes["i"]):
+        alone = layer(grid.isel(i=[i]), model_range)
+        for name in alone.data_vars:
+            np.testing.assert_array_equal(alone[name], result[name].isel(i=[i]))

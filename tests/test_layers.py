@@ -36,7 +36,7 @@ from nzcvm.layers.dummy import ConstantLayer, CountingLayer, RecordingLayer
 from nzcvm.layers.offshore import OffshoreBasinLayer, OffshoreModel
 from nzcvm.qualities import Qualities
 from nzcvm.query import ModelRange
-from tests.conftest import make_grid
+from tests.conftest import assert_columns_independent, make_grid
 
 # Layers have a spatial domain (``Layer.geometry``).
 GEOM = shapely.box(171.9, -43.6, 172.1, -43.4)
@@ -699,23 +699,20 @@ def test_offshore_column_result_does_not_depend_on_the_chunk(
     columns: list[tuple[float, float]], nz: int, data: st.DataObject
 ) -> None:
     """Each column of a chunk gets what it gets in a chunk of its own."""
-    x, coastline = (np.array(values, np.float32) for values in zip(*columns))
-    n = len(x)
-    grid = make_grid(nx=n, ny=1, nz=nz)
-    depth = data.draw(
-        hnp.arrays(np.float32, (n, 1, nz), elements=st.floats(0.0, 1500.0, width=32))
+    x, coastline = (
+        xr.DataArray(np.array(values, np.float32), dims=Coordinate.I)
+        for values in zip(*columns, strict=True)
     )
-    grid["depth"] = grid.depth.copy(data=depth)
-    grid["x"] = grid.x.copy(data=np.broadcast_to(x[:, None, None], depth.shape).copy())
-    grid[Coordinate.COASTLINE] = ((Coordinate.I, Coordinate.J), coastline[:, None])
+    grid = make_grid(nx=len(columns), ny=1, nz=nz)
+    depth = hnp.arrays(
+        np.float32, grid.depth.shape, elements=st.floats(0, 1500, width=32)
+    )
+    grid["depth"] = grid.depth.copy(data=data.draw(depth))
+    grid["x"] = x.broadcast_like(grid.x).transpose(*grid.x.dims)
+    grid[Coordinate.COASTLINE] = coastline.broadcast_like(grid.x.isel(k=0))
     layer = OffshoreBasinLayer(_offshore_config(), GEOM, _OutcroppingBasinLayer(GEOM))
 
-    result = layer(grid)
-
-    for i in range(n):
-        alone = layer(grid.isel(i=[i]))
-        for name in alone.data_vars:
-            np.testing.assert_array_equal(alone[name], result[name].isel(i=[i]))
+    assert_columns_independent(layer, grid)
 
 
 def _velocity_layer(bottom_depth: float, vs: float) -> VelocityModel1D:

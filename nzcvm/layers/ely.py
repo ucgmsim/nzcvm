@@ -95,9 +95,7 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         reference_rock_layer = grid_like_at_depth(columns, depth_t)
 
         # Calculate bounding taper qualities using *only* the tomography.
-        # Squeezing drops the phony K dimension kept around to calculate the
-        # qualities at the reference layer. Only K: a subset of one column
-        # has i and j of length one too.
+        # Squeeze only K: a subset of one column has i and j of length one.
         logger.debug("Calculating taper qualities")
         taper_qualities = self.next_layer(
             reference_rock_layer, model_range=ModelRange.TOMOGRAPHY
@@ -119,9 +117,7 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             else self.next_layer(columns, model_range=ModelRange.TOMOGRAPHY)
         )
 
-        qualities.blend(
-            ely_qualities, background, out=background, where=is_in_taper.values
-        )
+        qualities.blend(ely_qualities, background, out=background)
         if basins is not None:
             qualities.blend(basins, background, out=background)
 

@@ -8,6 +8,7 @@ constant Vs30 surface written to a temporary Zarr store.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -28,7 +29,7 @@ from nzcvm.layers.core import Layer
 from nzcvm.layers.ely import ElyLayer
 from nzcvm.qualities import Qualities, QualitiesSchema
 from nzcvm.query import ModelRange
-from tests.conftest import make_grid
+from tests.conftest import assert_columns_independent, make_grid
 
 DEPTH_T = 350.0
 VS30 = 400.0
@@ -292,15 +293,14 @@ def test_layer_queries_only_the_columns_in_the_taper(vs30_path: Path) -> None:
     z = np.stack([Z, Z + 1000.0, Z + 1000.0, Z + 1000.0])
     stub = _Stub()
     _layer(vs30_path, stub)(_grid(coastline=[0.0] * 4, z=z))
-    assert sorted(stub.calls, key=str) == sorted(
+    assert Counter(stub.calls) == Counter(
         [
             (ModelRange.ALL, z.size),
             (ModelRange.BASINS, 3),
             # The reference rock at depth_t, then the background.
             (ModelRange.TOMOGRAPHY, 1),
             (ModelRange.TOMOGRAPHY, 3),
-        ],
-        key=str,
+        ]
     )
 
 
@@ -330,11 +330,6 @@ def test_column_result_does_not_depend_on_the_chunk(
     x, coastline = map(list, zip(*columns, strict=True))
     depths = hnp.arrays(np.float64, (len(x), nz), elements=st.floats(0.0, 500.0))
     grid = _grid(coastline=coastline, x=x, z=data.draw(depths))
-    layer = _layer(vs30_path, _Stub(basin_bottom))
-
-    result = layer(grid, model_range)
-
-    for i in range(len(x)):
-        alone = layer(grid.isel(i=[i]), model_range)
-        for name in alone.data_vars:
-            np.testing.assert_array_equal(alone[name], result[name].isel(i=[i]))
+    assert_columns_independent(
+        _layer(vs30_path, _Stub(basin_bottom)), grid, model_range
+    )
