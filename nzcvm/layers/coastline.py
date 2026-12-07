@@ -44,7 +44,6 @@ def _extract_segments(geometry: shapely.Geometry) -> np.ndarray:
     np.ndarray
         Segments of shape ``(n, 2, d)``, ``d`` the coordinate dimension, in
         boundary order: ring by ring, each from its first vertex to its last.
-        An empty array of shape ``(0,)`` if the boundary has no segments.
     """
     boundary = geometry.boundary
     if boundary is None:
@@ -58,8 +57,6 @@ def _extract_segments(geometry: shapely.Geometry) -> np.ndarray:
     )
     # A segment joins consecutive vertices of the same part.
     same_part = part[:-1] == part[1:]
-    if not same_part.any():
-        return np.array([])
     return np.stack([coords[:-1][same_part], coords[1:][same_part]], axis=1)
 
 

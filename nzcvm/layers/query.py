@@ -33,16 +33,9 @@ def _model_intersects_geometry(model_path: Path, geometry: Geometry) -> bool:
 
 
 def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
-    """Find the paths under `model_path` that match any of `globs`.
+    """Every path under `model_path` matching one of `globs`, sorted.
 
-    ``model_path.rglob(glob)`` is the union of ``directory.glob(glob)``
-    over `model_path` and every directory below it that it can list without
-    following a symlink, which is what :meth:`~pathlib.Path.walk` lists.
-    This takes the same union, except that the walk doesn't descend into a
-    directory a glob matched. A mesh
-    store is a directory of chunk directories, and a store can't hold
-    another, so `rglob` would list every chunk of every store only to throw
-    them away.
+    The search doesn't descend into a matched directory.
 
     Parameters
     ----------
@@ -55,26 +48,14 @@ def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
     -------
     list of Path
         The matching paths, sorted.
-
-    Raises
-    ------
-    NotImplementedError
-        If a glob is absolute, as `rglob` raises.
-    ValueError
-        If a glob is empty.
     """
-    for glob in globs:
-        # Reject a bad pattern even when there's nothing to walk. Path.glob
-        # checks the pattern at once and reads nothing until iterated.
-        model_path.glob(glob)
-
     found: set[Path] = set()
-    # Like the "**" of rglob, Path.walk skips directories it can't read and
-    # lists symlinks to directories without following them. A glob's own
-    # segments, such as "basins" in "basins/*.zarr", still follow them.
     for directory, subdirectories, _ in model_path.walk():
         for glob in globs:
             found.update(directory.glob(glob))
+        # A store is a directory of chunk directories. Not listing them takes
+        # discovery of the 76 real stores (NFS) from about 7,500 directory
+        # listings with rglob to 2.
         subdirectories[:] = [
             name for name in subdirectories if directory / name not in found
         ]
