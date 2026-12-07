@@ -95,7 +95,7 @@ def test_transform_interpolates_a_plane_exactly(plane: Path) -> None:
     x = X0 + rng.uniform(0, X[-1] - X0, 200)
     y = Y0 + rng.uniform(0, Y[-1] - Y0, 200)
     expected = 100.0 + 0.5 * (x - X0) - 0.25 * (y - Y0)
-    np.testing.assert_allclose(Surface.load(plane).transform(x, y), expected, atol=1e-3)
+    assert Surface.load(plane).transform(x, y) == pytest.approx(expected, abs=1e-3)
 
 
 def test_transform_on_a_node_ignores_a_hole_beside_it(rough: Path) -> None:
@@ -128,6 +128,6 @@ def test_points_at_depth_places_points_at_their_depth(plane: Path) -> None:
 
     grid = points_at_depth(x, y, depth, surface, NZTM)
 
-    np.testing.assert_allclose(grid.depth.values.ravel(), depth, atol=1e-3)
+    assert grid.depth.values.ravel() == pytest.approx(depth, abs=1e-3)
     ground = surface.transform(x, y, extrapolate=True)
-    np.testing.assert_allclose(grid.z.values.ravel(), depth + ground, rtol=1e-6)
+    assert grid.z.values.ravel() == pytest.approx(depth + ground, rel=1e-6)
