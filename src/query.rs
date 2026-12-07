@@ -48,6 +48,13 @@ pub trait Query {
         lo: u8,
         hi: u8,
     ) -> Option<Quality>;
+
+    /// Returns a closure that answers the same as [`Self::query`]. It keeps
+    /// per-model search state between calls, which makes it faster when
+    /// consecutive points are close together. The state belongs to the
+    /// closure alone.
+    fn batch_query(&self) -> impl FnMut(Point4<Real>, Option<Quality>, u8, u8) -> Option<Quality>;
+
     fn query_stats(&self, point: Point4<Real>) -> QueryStats;
     fn query_explain(&self, point: Point4<Real>) -> Self::Explanation;
 }

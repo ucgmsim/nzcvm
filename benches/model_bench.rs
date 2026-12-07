@@ -11,6 +11,8 @@ use nzcvm::quality::Quality;
 use nzcvm::query::Query;
 use nzcvm::real::Real;
 use pprof::criterion::{Output, PProfProfiler};
+use proptest::prelude::RngExt;
+use proptest::test_runner::{RngAlgorithm, TestRng};
 use std::hint::black_box;
 
 fn mock_quality() -> Quality {
@@ -59,7 +61,7 @@ fn bench_mesh_queries(c: &mut Criterion) {
                     // discarding it lets LLVM elide the whole lookup, so the
                     // benchmark would happily "pass" if `query` returned `None`
                     // unconditionally.
-                    b.iter(|| black_box(m.query(black_box(query))))
+                    b.iter(|| black_box(m.query(black_box(query), None)))
                 },
             );
         }
@@ -155,6 +157,37 @@ fn bench_batch_queries(c: &mut Criterion) {
     group.finish();
 }
 
+/// A batch of points a tenth of a cell apart down a column of the 48³
+/// tomography, in order as a grid chunk passes them (k varying first),
+/// where each point's search starts where the point before was found
+/// (`column`); and a batch of as many points spread over the tomography in
+/// no order, where that should back off and cost next to nothing
+/// (`scattered`).
+fn bench_column_queries(c: &mut Criterion) {
+    let mut group = c.benchmark_group("Column_Query");
+    let tree = ModelTree::new(vec![tree_model(grid_mesh(48, 0.0), 1)]);
+    let column: Vec<_> = (0..400)
+        .map(|k| Point4::new(20.3, 20.6, 1.05 + 0.1 * k as Real, 0.0))
+        .collect();
+    // Seeded, so every run benchmarks the same points.
+    let mut rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+    let mut coordinate = || rng.random_range(0.5..46.5);
+    let scattered: Vec<_> = (0..400)
+        .map(|_| Point4::new(coordinate(), coordinate(), coordinate(), 0.0))
+        .collect();
+    for (name, points) in [("column", &column), ("scattered", &scattered)] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut query = tree.batch_query();
+                for &point in points {
+                    black_box(query(black_box(point), None, 0, 255));
+                }
+            })
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
@@ -163,6 +196,7 @@ criterion_group! {
         bench_mesh_queries,
         bench_tree_queries,
         bench_batch_queries,
+        bench_column_queries,
 
 }
 

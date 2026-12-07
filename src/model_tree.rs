@@ -5,13 +5,17 @@ use bvh::bounding_hierarchy::BoundingHierarchy;
 use bvh::bvh::{Bvh, BvhNode};
 use deepsize::{Context, DeepSizeOf};
 use serde::Serialize;
+use smallvec::{SmallVec, smallvec};
 
+use crate::hint::Hint;
 use crate::mesh::MeshModel;
 use crate::model::AnyField;
 use crate::quality::Quality;
 use crate::query::{Explanation, ModelContribution, Query, QueryStats};
 use crate::real::Real;
-use crate::tree_query::{Contains, priority_ray_iterator, priority_ray_stats_iterator};
+use crate::tree_query::{
+    Contains, priority_ray_iterator, priority_ray_locate_iterator, priority_ray_stats_iterator,
+};
 use bvh::aabb::{Aabb, Bounded};
 use bvh::bounding_hierarchy::BHShape;
 use nalgebra::{Affine3, Point, Point3, Point4};
@@ -139,6 +143,15 @@ impl DeepSizeOf for TreeModel {
 /// vertical coordinate its mesh uses.
 impl Contains<Real, 4, (u8, Quality)> for TreeModel {
     fn contains(&self, query_point: &Point4<Real>) -> Option<(u8, Quality)> {
+        self.locate(query_point, None)
+    }
+}
+
+impl TreeModel {
+    /// The model's priority and its quality at `query_point`, or `None` if
+    /// the model doesn't hold it. `hint`, if given, must only ever be used
+    /// with this model: see [`Hint::locate`].
+    fn locate(&self, query_point: &Point4<Real>, hint: Option<&mut Hint>) -> Option<(u8, Quality)> {
         let vertical = match self.vertical {
             Vertical::Elevation => query_point.z,
             Vertical::Depth => query_point.w,
@@ -150,7 +163,7 @@ impl Contains<Real, 4, (u8, Quality)> for TreeModel {
             return None;
         }
         let point = Point3::new(query_point.x, query_point.y, vertical);
-        self.model.query(point).map(|q| (self.priority, q))
+        self.model.query(point, hint).map(|q| (self.priority, q))
     }
 }
 
@@ -282,6 +295,27 @@ impl Query for ModelTree {
             existing,
             priority_ray_iterator(&self.bvh_tree, &self.models, point, lo as Real, hi as Real),
         )
+    }
+
+    /// Keeps a [`Hint`] for every model.
+    fn batch_query(&self) -> impl FnMut(Point4<Real>, Option<Quality>, u8, u8) -> Option<Quality> {
+        // Inline for a few models: a small batch then allocates nothing.
+        let mut hints: SmallVec<[Hint; 4]> = smallvec![Hint::default(); self.models.len()];
+        move |point, existing, lo, hi| {
+            blend_accumulate(
+                existing,
+                priority_ray_locate_iterator(
+                    &self.bvh_tree,
+                    &self.models,
+                    point,
+                    lo as Real,
+                    hi as Real,
+                    |i, model: &TreeModel, point: &Point4<Real>| {
+                        model.locate(point, Some(&mut hints[i]))
+                    },
+                ),
+            )
+        }
     }
 
     fn query_stats(&self, point: Point4<Real>) -> QueryStats {

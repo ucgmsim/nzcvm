@@ -1,4 +1,5 @@
 use crate::compact_bvh::CompactBvh;
+use crate::hint::Hint;
 use crate::model::{AnyField, Field, Interpolated};
 use crate::quality::Quality;
 use crate::real::Real;
@@ -90,12 +91,20 @@ impl TetMesh {
     }
 
     /// The first simplex containing `point` (in world space), and the
-    /// point's barycentric coordinates in it.
-    pub fn locate(&self, point: Point3<Real>) -> Option<(usize, Point4<Real>)> {
+    /// point's barycentric coordinates in it. `hint`, if given, must only
+    /// ever be used with this mesh: see [`Hint::locate`].
+    pub fn locate(
+        &self,
+        point: Point3<Real>,
+        hint: Option<&mut Hint>,
+    ) -> Option<(usize, Point4<Real>)> {
         let local = self
             .transform
             .map_or(point, |aff| aff.transform_point(&point));
-        self.bvh.containing_simplices(&self.simplices, local).next()
+        match hint {
+            Some(hint) => hint.locate(&self.bvh, &self.simplices, local),
+            None => self.bvh.locate(&self.simplices, local),
+        }
     }
 
     /// The vertex indices of simplex `simplex`.
@@ -184,9 +193,10 @@ impl<F: Field> MeshModel<F> {
     }
 
     /// The quality at `point`, from the first simplex that contains it, or
-    /// `None` if none does.
-    pub fn query(&self, point: Point3<Real>) -> Option<Quality> {
-        self.mesh.locate(point).map(|(simplex, bary)| {
+    /// `None` if none does. `hint`, if given, must only ever be used with
+    /// this mesh: see [`Hint::locate`].
+    pub fn query(&self, point: Point3<Real>, hint: Option<&mut Hint>) -> Option<Quality> {
+        self.mesh.locate(point, hint).map(|(simplex, bary)| {
             self.field
                 .quality_at(simplex, self.mesh.face(simplex), &bary)
         })
@@ -379,7 +389,7 @@ mod tests {
 
         // Vertex (1,1,1) is index 7 in a 2x2x2 grid
         let p_v7 = Point3::new(1.0, 1.0, 1.0);
-        let q_v7 = mesh.query(p_v7).expect("Should find a simplex");
+        let q_v7 = mesh.query(p_v7, None).expect("Should find a simplex");
 
         assert_relative_eq!(q_v7.rho, 7.0, epsilon = 1e-5);
     }
@@ -401,7 +411,7 @@ mod tests {
 
         // Interior: x=2.5, y=1.2, z=3.7 -> rho = 7.4
         let p_in = Point3::new(2.5, 1.2, 3.7);
-        let q_in = mesh.query(p_in).expect("Should find interior");
+        let q_in = mesh.query(p_in, None).expect("Should find interior");
 
         assert_relative_eq!(q_in.rho, 7.4, epsilon = 1e-5);
     }
@@ -410,7 +420,7 @@ mod tests {
     fn test_mesh_model_query_outside_returns_none() {
         let field = Interpolated::new(vec![mock_quality(1.0); 4]);
         let mesh = unit_mesh(field, None);
-        let q = mesh.query(Point3::new(5.0, 5.0, 5.0));
+        let q = mesh.query(Point3::new(5.0, 5.0, 5.0), None);
         assert!(q.is_none());
     }
 
@@ -446,7 +456,9 @@ mod tests {
         // c3 = e_z, so barycentric_coordinates(x, y, z) = (1-x-y-z, x, y, z).
         let p = Point3::new(0.5, 0.25, 0.1);
         let bary = [1.0 - 0.5 - 0.25 - 0.1, 0.5, 0.25, 0.1]; // (l0, l1, l2, l3)
-        let q = mesh.query(p).expect("point is inside the tetrahedron");
+        let q = mesh
+            .query(p, None)
+            .expect("point is inside the tetrahedron");
 
         // `Interpolated` pairs the quality of the simplex's k-th vertex with
         // barycentric weight k.  Here the vertices are (0, 1, 2, 3), so the
@@ -518,7 +530,7 @@ mod tests {
             max_multiplicity = max_multiplicity.max(containing.len());
 
             // The public query must agree with the analytic field...
-            let q = mesh.query(p).expect("probe must be covered");
+            let q = mesh.query(p, None).expect("probe must be covered");
             assert_relative_eq!(q.rho, want, epsilon = 1e-4);
         }
 
@@ -546,7 +558,7 @@ mod tests {
             alpha: 1.0,
         };
         let mesh = unit_mesh(Constant::new(vec![q_fixed]), None);
-        let result = mesh.query(Point3::new(0.2, 0.1, 0.1));
+        let result = mesh.query(Point3::new(0.2, 0.1, 0.1), None);
         assert!(result.is_some());
         let q_result = result.unwrap();
         assert_relative_eq!(q_result.rho, 42.0, epsilon = 1e-4);
@@ -566,12 +578,12 @@ mod tests {
         let mesh = unit_mesh(Constant::new(vec![mock_quality(5.0)]), Some(aff));
 
         // (5.1, 0.1, 0.1) in world → (0.1, 0.1, 0.1) in local → inside
-        let q = mesh.query(Point3::new(5.1, 0.1, 0.1));
+        let q = mesh.query(Point3::new(5.1, 0.1, 0.1), None);
         assert!(q.is_some());
         assert_relative_eq!(q.unwrap().rho, 5.0, epsilon = 1e-4);
 
         // (0.1, 0.1, 0.1) in world → (-4.9, 0.1, 0.1) in local → outside
-        let q_outside = mesh.query(Point3::new(0.1, 0.1, 0.1));
+        let q_outside = mesh.query(Point3::new(0.1, 0.1, 0.1), None);
         assert!(q_outside.is_none());
     }
 
@@ -619,18 +631,13 @@ mod tests {
                         yi as Real * 0.45 - 0.5,
                         zi as Real * 0.45 - 0.5,
                     );
-                    let via_bvh = mesh
-                        .mesh
-                        .bvh
-                        .containing_simplices(&mesh.mesh.simplices, p)
-                        .next()
-                        .is_some();
+                    let via_bvh = mesh.mesh.bvh.locate(&mesh.mesh.simplices, p).is_some();
                     let exhaustive = mesh.mesh.simplices.iter().any(|s| s.contains(&p));
                     assert_eq!(via_bvh, exhaustive, "mismatch at {p:?}");
                     if via_bvh {
                         // The quality field is linear, so any containing
                         // simplex interpolates to the same value.
-                        let q = mesh.query(p).unwrap();
+                        let q = mesh.query(p, None).unwrap();
                         assert_relative_eq!(q.rho, p.x + 2.0 * p.y + 3.0 * p.z, epsilon = 1e-3);
                     }
                 }
@@ -649,10 +656,19 @@ mod tests {
             .collect();
         let field = Profiled::new(vertices, profile);
         let mesh = unit_mesh(field, None);
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.2)).unwrap().vs, 10.0);
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.7)).unwrap().vs, 20.0);
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.2), None).unwrap().vs,
+            10.0
+        );
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.7), None).unwrap().vs,
+            20.0
+        );
         // Alpha comes from the vertices, not the profile layer.
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.7)).unwrap().alpha, 1.0);
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.7), None).unwrap().alpha,
+            1.0
+        );
     }
 
     #[test]
@@ -678,6 +694,9 @@ mod tests {
     #[test]
     fn test_into_any_keeps_queries() {
         let mesh = unit_mesh(Constant::new(vec![mock_quality(3.0)]), None).into_any();
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.1)).unwrap().vs, 3.0);
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.1), None).unwrap().vs,
+            3.0
+        );
     }
 }

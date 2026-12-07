@@ -112,57 +112,23 @@ impl Ord for Priority {
 /// `[priority_lo, priority_hi]` are pruned, and individual leaves are
 /// skipped when their own priority is out of range.
 ///
-/// For each leaf the iterator calls `shape.contains(point_DQ)` and yields
-/// the returned `Data` if the shape contains the point.
-pub struct PriorityRayIterator<
-    'bvh,
-    'shape,
-    const DBVH: usize,
-    const DQ: usize,
-    Data,
-    Shape: Contains<Real, DQ, Data> + Bounded<Real, DBVH>,
-> {
+/// For each leaf the iterator calls `locate(shape_index, shape, point)` and
+/// yields what it returns, if anything.
+pub struct PriorityRayIterator<'bvh, 'shape, const DBVH: usize, const DQ: usize, Shape, Locate> {
     bvh: &'bvh Bvh<Real, DBVH>,
     point: Point<Real, DQ>,
     shapes: &'shape [Shape],
     stack: SmallBinaryHeap<Priority, SMALL_VEC_RAY_SIZE>,
     priority_lo: Real,
     priority_hi: Real,
-    _phantom: std::marker::PhantomData<Data>,
+    locate: Locate,
 }
 
-impl<'bvh, 'shape, const DBVH: usize, const DQ: usize, Data, Shape>
-    PriorityRayIterator<'bvh, 'shape, DBVH, DQ, Data, Shape>
+impl<const DBVH: usize, const DQ: usize, Data, Shape, Locate> Iterator
+    for PriorityRayIterator<'_, '_, DBVH, DQ, Shape, Locate>
 where
-    Shape: Bounded<Real, DBVH> + Contains<Real, DQ, Data>,
-{
-    fn new(
-        bvh: &'bvh Bvh<Real, DBVH>,
-        point: Point<Real, DQ>,
-        shapes: &'shape [Shape],
-        priority_lo: Real,
-        priority_hi: Real,
-    ) -> Self {
-        let mut stack = SmallBinaryHeap::new();
-        if !shapes.is_empty() {
-            stack.push(Priority(0.0, 0));
-        }
-        Self {
-            bvh,
-            point,
-            shapes,
-            stack,
-            priority_lo,
-            priority_hi,
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<'shape, const DBVH: usize, const DQ: usize, Data, Shape> Iterator
-    for PriorityRayIterator<'_, 'shape, DBVH, DQ, Data, Shape>
-where
-    Shape: Bounded<Real, DBVH> + Contains<Real, DQ, Data>,
+    Shape: Bounded<Real, DBVH>,
+    Locate: FnMut(usize, &Shape, &Point<Real, DQ>) -> Option<Data>,
 {
     type Item = Data;
 
@@ -177,7 +143,7 @@ where
                     if leaf_p < self.priority_lo || leaf_p > self.priority_hi {
                         continue;
                     }
-                    if let Some(data) = shape.contains(&self.point) {
+                    if let Some(data) = (self.locate)(shape_index, shape, &self.point) {
                         return Some(data);
                     }
                 }
@@ -219,21 +185,56 @@ where
 
 /// Return an iterator over all models whose priority lies in `[priority_lo, priority_hi]`
 /// (inclusive), visited in ascending priority order.
-pub fn priority_ray_iterator<
+pub fn priority_ray_iterator<const DBVH: usize, const DQ: usize, Data, Shape>(
+    bvh_tree: &Bvh<Real, DBVH>,
+    shapes: &[Shape],
+    point: Point<Real, DQ>,
+    priority_lo: Real,
+    priority_hi: Real,
+) -> impl Iterator<Item = Data>
+where
+    Shape: Contains<Real, DQ, Data> + Bounded<Real, DBVH>,
+{
+    priority_ray_locate_iterator(
+        bvh_tree,
+        shapes,
+        point,
+        priority_lo,
+        priority_hi,
+        |_, shape: &Shape, point: &Point<Real, DQ>| shape.contains(point),
+    )
+}
+
+/// [`priority_ray_iterator`], locating the point in a shape with
+/// `locate(shape_index, shape, point)` rather than [`Contains::contains`].
+pub fn priority_ray_locate_iterator<
     'bvh,
     'shape,
     const DBVH: usize,
     const DQ: usize,
-    Data,
-    Shape: Contains<Real, DQ, Data> + Bounded<Real, DBVH>,
+    Shape,
+    Locate,
 >(
-    bvh_tree: &'bvh Bvh<Real, DBVH>,
+    bvh: &'bvh Bvh<Real, DBVH>,
     shapes: &'shape [Shape],
     point: Point<Real, DQ>,
     priority_lo: Real,
     priority_hi: Real,
-) -> PriorityRayIterator<'bvh, 'shape, DBVH, DQ, Data, Shape> {
-    PriorityRayIterator::new(bvh_tree, point, shapes, priority_lo, priority_hi)
+    locate: Locate,
+) -> PriorityRayIterator<'bvh, 'shape, DBVH, DQ, Shape, Locate> {
+    let mut stack = SmallBinaryHeap::new();
+    if !shapes.is_empty() {
+        stack.push(Priority(0.0, 0));
+    }
+    PriorityRayIterator {
+        bvh,
+        point,
+        shapes,
+        stack,
+        priority_lo,
+        priority_hi,
+        locate,
+    }
 }
 
 /// Like [`PriorityRayIterator`] but also tracks AABB and leaf-test counts.

@@ -4,6 +4,7 @@ pub mod blend;
 pub mod coastline;
 pub mod compact_bvh;
 pub mod grid;
+pub mod hint;
 pub mod mesh;
 pub mod model;
 pub mod model_tree;
@@ -391,7 +392,7 @@ mod nzcvm {
             let pt = Point3::new(x, y, z);
             inner
                 .model
-                .query(pt)
+                .query(pt, None)
                 .map(|q| pythonize(py, &q).map_err(|e| e.into()))
                 .transpose()
         }
