@@ -523,16 +523,12 @@ def _micro_cases() -> list[Case]:
 BATCHES = 100
 
 
-def _transform(batches: int, how: str) -> Callable[[], None]:
-    match how:
-        case "lazy":
-            surface = _dem()
-        case "held":
-            surface = _held_dem()
-        case "in_memory":
-            surface = Surface.from_dataset(xr.open_zarr(_root() / "dem.zarr").load())
-        case _:
-            raise ValueError(how)
+def _in_memory_dem() -> Surface:
+    return Surface.from_dataset(xr.open_zarr(_root() / "dem.zarr").load())
+
+
+def _transform(batches: int, read: Callable[[], Surface]) -> Callable[[], None]:
+    surface = read()
     points = _random_points(LARGE, MIXED_DEPTHS, seed=4)
     xs = np.array_split(points.x[: batches * SMALL if batches > 1 else LARGE], batches)
     ys = np.array_split(points.y[: batches * SMALL if batches > 1 else LARGE], batches)
@@ -545,11 +541,12 @@ def _transform(batches: int, how: str) -> Callable[[], None]:
 
 
 def _surface_cases() -> list[Case]:
+    surfaces = {"lazy": _dem, "held": _held_dem, "in_memory": _in_memory_dem}
     return [
         *(
             Case(
                 f"surface/transform[{how}_{BATCHES}x{SMALL}]",
-                functools.partial(_transform, BATCHES, how),
+                functools.partial(_transform, BATCHES, surfaces[how]),
                 repeat=5,
                 points=BATCHES * SMALL,
             )
@@ -558,12 +555,12 @@ def _surface_cases() -> list[Case]:
         *(
             Case(
                 f"surface/transform[{how}_1x1e5]",
-                functools.partial(_transform, 1, how),
+                functools.partial(_transform, 1, read),
                 repeat=5,
                 points=LARGE,
                 memory=True,
             )
-            for how in ("lazy", "held", "in_memory")
+            for how, read in surfaces.items()
         ),
     ]
 
