@@ -10,7 +10,9 @@ from hypothesis import strategies as st
 from nzcvm.layers.coastline import _extract_segments
 
 
-def _ring(draw, centre: float, radius: float, z: bool) -> list[tuple[float, ...]]:
+def _ring(
+    draw: st.DrawFn, centre: float, radius: float, z: bool
+) -> list[tuple[float, ...]]:
     """A closed star-shaped ring around (`centre`, 0) within `radius`."""
     n = draw(st.integers(3, 8))
     angles = np.sort(draw(st.lists(st.floats(0, 2 * np.pi), min_size=n, max_size=n)))
@@ -23,7 +25,7 @@ def _ring(draw, centre: float, radius: float, z: bool) -> list[tuple[float, ...]
 
 
 @st.composite
-def _multipolygons(draw) -> shapely.MultiPolygon:
+def _multipolygons(draw: st.DrawFn) -> shapely.MultiPolygon:
     """Disjoint polygons, each with up to two holes, in 2-D or 3-D."""
     z = draw(st.booleans())
     polygons = []

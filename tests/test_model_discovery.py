@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -54,7 +55,7 @@ def test_does_not_enter_stores(
     scanned: list[Path] = []
     scandir = os.scandir
 
-    def counting_scandir(path):
+    def counting_scandir(path: str | os.PathLike[str]) -> Iterator[os.DirEntry[str]]:
         scanned.append(Path(path))
         return scandir(path)
 
