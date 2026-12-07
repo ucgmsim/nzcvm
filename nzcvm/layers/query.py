@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import shapely
-import xarray as xr
 from shapely import Geometry
 
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.layers.core import Layer
+from nzcvm.models.mesh import read_mesh_geometry
 from nzcvm.models.model import ModelTree
 from nzcvm.query import ModelRange
 
@@ -23,13 +24,44 @@ logger = logging.getLogger(__name__)
 
 
 def _model_intersects_geometry(model_path: Path, geometry: Geometry) -> bool:
-    with xr.open_dataset(model_path) as model:
-        model_geometry = model.attrs.get("geometry")
-        if model_geometry is None:
-            # No geometry recorded (say, a whole-domain tomography model) means
-            # the model has no bounds to prune against, so always load it.
-            return True
-        return shapely.intersects(shapely.from_wkb(model_geometry), geometry)
+    model_geometry = read_mesh_geometry(model_path)
+    if model_geometry is None:
+        # No geometry recorded (say, a whole-domain tomography model) means
+        # the model has no bounds to prune against, so always load it.
+        return True
+    return shapely.intersects(model_geometry, geometry)
+
+
+def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
+    """Every path under `model_path` matching one of `globs`, sorted.
+
+    The search doesn't descend into a matched directory.
+
+    Parameters
+    ----------
+    model_path :
+        Directory to search.
+    globs :
+        Glob patterns, as :meth:`~pathlib.Path.rglob` takes them.
+
+    Returns
+    -------
+    list of Path
+        The matching paths, sorted.
+    """
+    found: set[Path] = set()
+    for directory, subdirectories, files in model_path.walk():
+        for name in subdirectories + files:
+            path = directory / name
+            if any(path.relative_to(model_path).match(glob) for glob in globs):
+                found.add(path)
+        # A store is a directory of chunk directories. Not listing them takes
+        # discovery of the 76 real stores (NFS) from about 7,500 directory
+        # listings with rglob to 2.
+        subdirectories[:] = [
+            name for name in subdirectories if directory / name not in found
+        ]
+    return sorted(found)
 
 
 class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
@@ -37,14 +69,11 @@ class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
         self, config: QueryLayerConfig, geometry: Geometry, next_layer: Layer
     ) -> None:
         super().__init__(config, geometry, next_layer)
-        models = sorted(
-            {
-                p
-                for glob in config.model_globs
-                for p in config.model_path.rglob(glob)
-                if _model_intersects_geometry(p, geometry)
-            }
-        )
+        models = [
+            p
+            for p in _find_models(config.model_path, config.model_globs)
+            if _model_intersects_geometry(p, geometry)
+        ]
         if not models:
             # An empty model tree queries as zeros everywhere. Fail here so a
             # missing model doesn't pass silently.

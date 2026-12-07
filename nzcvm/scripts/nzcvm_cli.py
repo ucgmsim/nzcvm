@@ -12,7 +12,6 @@ from typing import Annotated, Any
 import dask
 import psutil
 import typer
-from dask.distributed import Client, LocalCluster
 from mashumaro import MissingField
 from mashumaro.exceptions import InvalidFieldValue
 from rich.console import Console, Group
@@ -260,6 +259,13 @@ def generate(
     log_file: Path | None = None,
 ) -> None:
     """Generate a NZCVM velocity model from a config file."""
+    if distributed:
+        # Imported here because only --distributed uses it, and importing it
+        # takes about 130 ms on top of the CLI's own 1.35 s (Python 3.14,
+        # local disk). Import it before configuring logging, as the module-level
+        # import used to: on import it gives its loggers their own stderr
+        # handler, but only while the root logger has none.
+        from dask.distributed import Client, LocalCluster
     configure_logging(log_level.upper(), log_file)
 
     resolved_n_threads = n_threads if n_threads is not None else num_cores()
