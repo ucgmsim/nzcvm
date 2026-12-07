@@ -148,8 +148,9 @@ impl Contains<Real, 4, (u8, Quality)> for TreeModel {
 }
 
 impl TreeModel {
-    /// [`Contains::contains`], the same answer bit for bit, through `hint`
-    /// if given, which must have been recorded on this model: see [`Hint`].
+    /// The model's priority and its quality at `query_point`, or `None` if
+    /// the model doesn't hold it. `hint`, if given, must only ever be used
+    /// with this model: see [`Hint::locate`].
     fn locate(&self, query_point: &Point4<Real>, hint: Option<&mut Hint>) -> Option<(u8, Quality)> {
         let vertical = match self.vertical {
             Vertical::Elevation => query_point.z,
@@ -162,9 +163,7 @@ impl TreeModel {
             return None;
         }
         let point = Point3::new(query_point.x, query_point.y, vertical);
-        self.model
-            .query_hinted(point, hint)
-            .map(|q| (self.priority, q))
+        self.model.query(point, hint).map(|q| (self.priority, q))
     }
 }
 
@@ -252,33 +251,6 @@ impl ModelTree {
             size: self.deep_size_of(),
         }
     }
-
-    /// [`Query::query`], the same answer bit for bit, locating the point in
-    /// model `i` through `hints[i]`, and in a model past the end of `hints`
-    /// without one.
-    fn query_hinted(
-        &self,
-        point: Point4<Real>,
-        existing: Option<Quality>,
-        lo: u8,
-        hi: u8,
-        hints: &mut [Hint],
-    ) -> Option<Quality> {
-        let locate = |i: usize, model: &TreeModel, point: &Point4<Real>| {
-            model.locate(point, hints.get_mut(i))
-        };
-        blend_accumulate(
-            existing,
-            priority_ray_locate_iterator(
-                &self.bvh_tree,
-                &self.models,
-                point,
-                lo as Real,
-                hi as Real,
-                locate,
-            ),
-        )
-    }
 }
 
 /// Whether `quality` is opaque enough that the blend stops at it.
@@ -319,15 +291,31 @@ impl Query for ModelTree {
         lo: u8,
         hi: u8,
     ) -> Option<Quality> {
-        self.query_hinted(point, existing, lo, hi, &mut [])
+        blend_accumulate(
+            existing,
+            priority_ray_iterator(&self.bvh_tree, &self.models, point, lo as Real, hi as Real),
+        )
     }
 
-    /// Hints for every model: each point's search of a model's mesh starts
-    /// from where the point before was found in it.
+    /// Keeps a [`Hint`] for every model.
     fn batch_query(&self) -> impl FnMut(Point4<Real>, Option<Quality>, u8, u8) -> Option<Quality> {
         // Inline for a few models: a small batch then allocates nothing.
         let mut hints: SmallVec<[Hint; 4]> = smallvec![Hint::default(); self.models.len()];
-        move |point, existing, lo, hi| self.query_hinted(point, existing, lo, hi, &mut hints)
+        move |point, existing, lo, hi| {
+            blend_accumulate(
+                existing,
+                priority_ray_locate_iterator(
+                    &self.bvh_tree,
+                    &self.models,
+                    point,
+                    lo as Real,
+                    hi as Real,
+                    |i, model: &TreeModel, point: &Point4<Real>| {
+                        model.locate(point, Some(&mut hints[i]))
+                    },
+                ),
+            )
+        }
     }
 
     fn query_stats(&self, point: Point4<Real>) -> QueryStats {
@@ -388,18 +376,10 @@ mod tests {
     use approx::assert_relative_eq;
     use nalgebra::{Point3, Point4};
 
-    use crate::hint::START_LEVEL;
     use crate::mesh::MeshModel;
     use crate::model::{Constant, Interpolated};
     use crate::quality::Quality;
     use crate::real::Real;
-
-    /// A quality as bits, so it compares exactly.
-    fn bits(q: Option<Quality>) -> Option<[u64; 6]> {
-        // A no-op under `high_precision`, where `Real` is `f64`.
-        #[allow(clippy::useless_conversion)]
-        q.map(|q| [q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha].map(|c| u64::from(c.to_bits())))
-    }
 
     fn cube_mesh(priority: u8, val: Real, alpha: Real) -> TreeModel {
         vertical_cube_mesh(priority, val, alpha, Vertical::Elevation)
@@ -729,45 +709,6 @@ mod tests {
             existing
         );
         assert_eq!(locations(&models), vec![0; 2]);
-    }
-
-    /// A column of points through two stacked models takes the hinted path
-    /// in both, and each answer is the plain query's, bit for bit.
-    #[test]
-    fn test_columns_use_each_models_hint() {
-        let tree = ModelTree::new(vec![
-            vertical_cube_mesh(0, 5.0, 0.5, Vertical::Depth),
-            cube_mesh(1, 9.0, 1.0),
-        ]);
-        let mut hints = vec![Hint::default(); 2];
-        let column = (0..100).map(|k| Point4::new(0.3, 0.6, 0.005 + 0.01 * k as Real, 0.5));
-        for point in column {
-            let hinted = tree.query_hinted(point, None, 0, 255, &mut hints);
-            assert_eq!(bits(hinted), bits(tree.query(point, None, 0, 255)));
-            // Translucent over opaque: both models are located.
-            assert_eq!(hinted.unwrap().alpha, 1.0);
-        }
-        let hits: Vec<u64> = hints.iter().map(Hint::hits).collect();
-        // The depth model sees one point a hundred times: a hint is first
-        // recorded at the `2^START_LEVEL`-th. The other sees a column through
-        // its five tetrahedra.
-        assert_eq!(hits[0], 100 - (1 << START_LEVEL));
-        assert!(hits[1] > 70, "{hits:?}");
-
-        // A model without a hint is queried without one.
-        let mut short = vec![Hint::default()];
-        let point = Point4::new(0.3, 0.6, 0.5, 0.5);
-        assert_eq!(
-            bits(tree.query_hinted(point, None, 0, 255, &mut short)),
-            bits(tree.query(point, None, 0, 255))
-        );
-        // Outside both: a miss for both hints.
-        let outside = Point4::new(10.0, 10.0, 10.0, 10.0);
-        assert!(
-            tree.query_hinted(outside, None, 0, 255, &mut hints)
-                .is_none()
-        );
-        assert_eq!(hints.iter().map(Hint::hits).collect::<Vec<_>>(), hits);
     }
 
     /// Each model reads the vertical coordinate its mesh uses: an elevation

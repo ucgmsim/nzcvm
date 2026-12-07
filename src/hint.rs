@@ -13,19 +13,10 @@ use crate::simplex::Simplex;
 
 /// A run of misses first records at its `2^START_LEVEL`-th miss, so a batch
 /// of fewer points records nothing.
-pub(crate) const START_LEVEL: u8 = 4;
+const START_LEVEL: u8 = 4;
 
 /// A run of misses records at least at every `2^MAX_LEVEL`-th.
-pub(crate) const MAX_LEVEL: u8 = 12;
-
-/// How a lookup went, for [`BackOff::observe`].
-#[derive(Clone, Copy, Debug)]
-enum Lookup {
-    /// Found through the recorded descent.
-    Hit,
-    /// Not, and whether it recorded a descent.
-    Miss { recorded: bool },
-}
+const MAX_LEVEL: u8 = 12;
 
 /// When to record: a run of misses records at every `2^level`-th miss.
 /// `level` starts at [`START_LEVEL`], rises by one (up to [`MAX_LEVEL`])
@@ -37,8 +28,6 @@ struct BackOff {
     /// Lookups since the last hit.
     misses: u32,
     level: u8,
-    #[cfg(test)]
-    hits: u64,
 }
 
 impl Default for BackOff {
@@ -46,8 +35,6 @@ impl Default for BackOff {
         Self {
             misses: 0,
             level: START_LEVEL,
-            #[cfg(test)]
-            hits: 0,
         }
     }
 }
@@ -58,29 +45,23 @@ impl BackOff {
         self.misses.wrapping_add(1) & ((1 << self.level) - 1) == 0
     }
 
-    fn observe(&mut self, lookup: Lookup) {
-        match lookup {
-            Lookup::Hit => {
-                self.misses = 0;
-                self.level = self.level.saturating_sub(1);
-                #[cfg(test)]
-                {
-                    self.hits += 1;
-                }
-            }
-            Lookup::Miss { recorded } => {
-                self.misses = self.misses.wrapping_add(1);
-                if recorded {
-                    self.level = (self.level + 1).min(MAX_LEVEL);
-                }
-            }
+    /// A lookup found its point through the recorded descent.
+    fn hit(&mut self) {
+        self.misses = 0;
+        self.level = self.level.saturating_sub(1);
+    }
+
+    /// A lookup did not, and `recorded` its descent or not.
+    fn miss(&mut self, recorded: bool) {
+        self.misses = self.misses.wrapping_add(1);
+        if recorded {
+            self.level = (self.level + 1).min(MAX_LEVEL);
         }
     }
 }
 
 /// Where a batch's last lookups in one mesh went, so that the next can
-/// start there: see [`Recorded`]. A lookup through a hint gives the plain
-/// lookup's answer bit for bit, whatever the hint holds.
+/// start there: see [`Recorded`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hint {
     recorded: Recorded,
@@ -88,8 +69,9 @@ pub struct Hint {
 }
 
 impl Hint {
-    /// [`CompactBvh::locate`], the same answer bit for bit, through this
-    /// hint, which must only ever be used with `bvh` and `simplices`.
+    /// Returns what [`CompactBvh::locate`] returns for `point`, starting
+    /// from the descent recorded for an earlier point if `point` is in its
+    /// region. The hint must only ever be used with `bvh` and `simplices`.
     pub fn locate(
         &mut self,
         bvh: &CompactBvh,
@@ -97,7 +79,7 @@ impl Hint {
         point: Point3<Real>,
     ) -> Option<(usize, Point4<Real>)> {
         if let Some(found) = self.recorded.locate(simplices, &point) {
-            self.back_off.observe(Lookup::Hit);
+            self.back_off.hit();
             return Some(found);
         }
         let record = self.back_off.should_record();
@@ -108,27 +90,19 @@ impl Hint {
         };
         // A point outside the mesh records nothing but still counts as a
         // miss, so a run of them tries to record once per `2^level`.
-        self.back_off.observe(Lookup::Miss {
-            recorded: record && found.is_some(),
-        });
+        self.back_off.miss(record && found.is_some());
         found
-    }
-
-    /// How many points were found through the hint.
-    #[cfg(test)]
-    pub fn hits(&self) -> u64 {
-        self.back_off.hits
-    }
-
-    #[cfg(test)]
-    pub(crate) fn level(&self) -> u8 {
-        self.back_off.level
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    use crate::mesh::MeshModel;
+    use crate::model::Interpolated;
+    use crate::quality::Quality;
 
     /// The misses, counted from 1, at which a run of `n` misses that all
     /// find their point records.
@@ -136,7 +110,7 @@ mod tests {
         (1..=n)
             .filter(|_| {
                 let record = back_off.should_record();
-                back_off.observe(Lookup::Miss { recorded: record });
+                back_off.miss(record);
                 record
             })
             .collect()
@@ -165,14 +139,13 @@ mod tests {
             [1 << START_LEVEL]
         );
         for _ in 0..=START_LEVEL + 1 {
-            back_off.observe(Lookup::Hit);
+            back_off.hit();
         }
         assert_eq!(back_off.level, 0);
         assert_eq!(recordings(&mut back_off, 1), [1]);
         // The recording raised the level; the next hit lowers it again.
-        back_off.observe(Lookup::Hit);
+        back_off.hit();
         assert_eq!(back_off.level, 0);
-        assert_eq!(back_off.hits, START_LEVEL as u64 + 3);
     }
 
     /// A run of points outside the mesh tries to record once per
@@ -184,11 +157,90 @@ mod tests {
         let attempts = (0..n)
             .filter(|_| {
                 let record = back_off.should_record();
-                back_off.observe(Lookup::Miss { recorded: false });
+                back_off.miss(false);
                 record
             })
             .count();
         assert_eq!(attempts, n >> START_LEVEL);
         assert_eq!(back_off.level, START_LEVEL);
+    }
+
+    /// A grid model of `n`³ vertices a unit apart, each moved by the next of
+    /// `jitter` in turn: enough to invert some tetrahedra, so that they
+    /// overlap their neighbours. `None` if a tetrahedron is degenerate.
+    fn grid(n: usize, jitter: &[[Real; 3]]) -> Option<MeshModel<Interpolated>> {
+        let vertices = (0..n * n * n)
+            .map(|idx| {
+                let ijk = [idx / (n * n), (idx / n) % n, idx % n];
+                let j = jitter[idx % jitter.len()];
+                Point3::from(std::array::from_fn(|d| ijk[d] as Real + j[d]))
+            })
+            .collect();
+        let q = Quality {
+            rho: 1.0,
+            vp: 1.0,
+            vs: 1.0,
+            qp: 1.0,
+            qs: 1.0,
+            alpha: 1.0,
+        };
+        let chart = |i, j, k| k + j * n + i * n * n;
+        MeshModel::curvilinear_mesh(vertices, vec![q; n * n * n], (n, n, n), chart).ok()
+    }
+
+    fn jitter() -> impl Strategy<Value = Vec<[Real; 3]>> {
+        prop_oneof![
+            Just(vec![[0.0 as Real; 3]]),
+            prop::collection::vec([-0.3 as Real..0.3, -0.3..0.3, -0.3..0.3], 1..20),
+        ]
+    }
+
+    /// Straight runs of points, as a grid column or a fault passes them:
+    /// from a grid node as often as not, in steps of a half or a quarter
+    /// of the spacing or any, so many sit on nodes, edges and faces, and
+    /// some reaching outside the mesh. A few points are not finite.
+    fn walks() -> impl Strategy<Value = Vec<Point3<Real>>> {
+        let start = prop_oneof![(-1i8..7).prop_map(Real::from), -1.0 as Real..7.0];
+        let step = prop_oneof![
+            prop::sample::select(vec![0.0 as Real, 0.5, 0.25, -0.25]),
+            -0.5 as Real..0.5,
+        ];
+        let walk = (
+            [start.clone(), start.clone(), start],
+            [step.clone(), step.clone(), step],
+            1usize..80,
+        )
+            .prop_map(|(start, step, n)| {
+                (0..n)
+                    .map(|k| Point3::from(std::array::from_fn(|d| start[d] + k as Real * step[d])))
+                    .collect::<Vec<_>>()
+            });
+        let not_finite = prop::sample::select(vec![Real::NAN, Real::INFINITY])
+            .prop_map(|c| vec![Point3::new(c, 1.0, 1.0)]);
+        prop::collection::vec(prop_oneof![8 => walk, 1 => not_finite], 1..8)
+            .prop_map(|walks| walks.concat())
+    }
+
+    /// A location as bits, so it compares exactly.
+    fn bits(located: Option<(usize, Point4<Real>)>) -> Option<(usize, [u64; 4])> {
+        // A no-op under `high_precision`, where `Real` is `f64`.
+        #[allow(clippy::useless_conversion)]
+        located.map(|(s, b)| (s, [b.x, b.y, b.z, b.w].map(|c| u64::from(c.to_bits()))))
+    }
+
+    proptest! {
+        /// Located through one hint in turn, any points give what they give
+        /// without it, bit for bit.
+        #[test]
+        fn prop_hinted_locate_matches_plain(n in 2usize..7, jitter in jitter(), points in walks()) {
+            let model = grid(n, &jitter);
+            prop_assume!(model.is_some());
+            let mesh = model.unwrap();
+            let mesh = mesh.mesh();
+            let mut hint = Hint::default();
+            for p in points {
+                prop_assert_eq!(bits(mesh.locate(p, Some(&mut hint))), bits(mesh.locate(p, None)));
+            }
+        }
     }
 }

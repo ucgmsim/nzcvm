@@ -392,7 +392,7 @@ mod nzcvm {
             let pt = Point3::new(x, y, z);
             inner
                 .model
-                .query(pt)
+                .query(pt, None)
                 .map(|q| pythonize(py, &q).map_err(|e| e.into()))
                 .transpose()
         }
@@ -550,8 +550,7 @@ mod nzcvm {
         /// * `coords` – [`QueryCoordinates`] bundling the four `(N,)` float32
         ///   coordinate arrays.
         /// * `params` – priority bounds; use `QueryParams(0, 255)` for all models.
-        ///   Its visiting order decides only the speed: see
-        ///   [`batch::query_into`].
+        ///   Its visiting order decides only the speed: see [`batch::query_into`].
         ///
         /// The GIL is released during the hot loop so other Python threads
         /// can run concurrently.

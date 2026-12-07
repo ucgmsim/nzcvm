@@ -49,11 +49,10 @@ pub trait Query {
         hi: u8,
     ) -> Option<Quality>;
 
-    /// A query for the points of a batch in turn, called as
-    /// [`Self::query`] is and returning the same, bit for bit, whatever
-    /// points came before. It keeps state from point to point that makes
-    /// it faster when each point is near the one before. The state is the
-    /// query's own, so a batch shares it with no other.
+    /// Returns a closure that answers the same as [`Self::query`]. It keeps
+    /// per-model search state between calls, which makes it faster when
+    /// consecutive points are close together. The state belongs to the
+    /// closure alone.
     fn batch_query(&self) -> impl FnMut(Point4<Real>, Option<Quality>, u8, u8) -> Option<Quality>;
 
     fn query_stats(&self, point: Point4<Real>) -> QueryStats;

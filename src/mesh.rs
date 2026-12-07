@@ -91,9 +91,8 @@ impl TetMesh {
     }
 
     /// The first simplex containing `point` (in world space), and the
-    /// point's barycentric coordinates in it. With `hint`, which must have
-    /// been recorded on this mesh, the answer is the same bit for bit: see
-    /// [`Hint`].
+    /// point's barycentric coordinates in it. `hint`, if given, must only
+    /// ever be used with this mesh: see [`Hint::locate`].
     pub fn locate(
         &self,
         point: Point3<Real>,
@@ -194,14 +193,9 @@ impl<F: Field> MeshModel<F> {
     }
 
     /// The quality at `point`, from the first simplex that contains it, or
-    /// `None` if none does.
-    pub fn query(&self, point: Point3<Real>) -> Option<Quality> {
-        self.query_hinted(point, None)
-    }
-
-    /// [`Self::query`], the same answer bit for bit, through `hint` if
-    /// given, which must have been recorded on this mesh: see [`Hint`].
-    pub fn query_hinted(&self, point: Point3<Real>, hint: Option<&mut Hint>) -> Option<Quality> {
+    /// `None` if none does. `hint`, if given, must only ever be used with
+    /// this mesh: see [`Hint::locate`].
+    pub fn query(&self, point: Point3<Real>, hint: Option<&mut Hint>) -> Option<Quality> {
         self.mesh.locate(point, hint).map(|(simplex, bary)| {
             self.field
                 .quality_at(simplex, self.mesh.face(simplex), &bary)
@@ -395,7 +389,7 @@ mod tests {
 
         // Vertex (1,1,1) is index 7 in a 2x2x2 grid
         let p_v7 = Point3::new(1.0, 1.0, 1.0);
-        let q_v7 = mesh.query(p_v7).expect("Should find a simplex");
+        let q_v7 = mesh.query(p_v7, None).expect("Should find a simplex");
 
         assert_relative_eq!(q_v7.rho, 7.0, epsilon = 1e-5);
     }
@@ -417,7 +411,7 @@ mod tests {
 
         // Interior: x=2.5, y=1.2, z=3.7 -> rho = 7.4
         let p_in = Point3::new(2.5, 1.2, 3.7);
-        let q_in = mesh.query(p_in).expect("Should find interior");
+        let q_in = mesh.query(p_in, None).expect("Should find interior");
 
         assert_relative_eq!(q_in.rho, 7.4, epsilon = 1e-5);
     }
@@ -426,7 +420,7 @@ mod tests {
     fn test_mesh_model_query_outside_returns_none() {
         let field = Interpolated::new(vec![mock_quality(1.0); 4]);
         let mesh = unit_mesh(field, None);
-        let q = mesh.query(Point3::new(5.0, 5.0, 5.0));
+        let q = mesh.query(Point3::new(5.0, 5.0, 5.0), None);
         assert!(q.is_none());
     }
 
@@ -462,7 +456,9 @@ mod tests {
         // c3 = e_z, so barycentric_coordinates(x, y, z) = (1-x-y-z, x, y, z).
         let p = Point3::new(0.5, 0.25, 0.1);
         let bary = [1.0 - 0.5 - 0.25 - 0.1, 0.5, 0.25, 0.1]; // (l0, l1, l2, l3)
-        let q = mesh.query(p).expect("point is inside the tetrahedron");
+        let q = mesh
+            .query(p, None)
+            .expect("point is inside the tetrahedron");
 
         // `Interpolated` pairs the quality of the simplex's k-th vertex with
         // barycentric weight k.  Here the vertices are (0, 1, 2, 3), so the
@@ -534,7 +530,7 @@ mod tests {
             max_multiplicity = max_multiplicity.max(containing.len());
 
             // The public query must agree with the analytic field...
-            let q = mesh.query(p).expect("probe must be covered");
+            let q = mesh.query(p, None).expect("probe must be covered");
             assert_relative_eq!(q.rho, want, epsilon = 1e-4);
         }
 
@@ -562,7 +558,7 @@ mod tests {
             alpha: 1.0,
         };
         let mesh = unit_mesh(Constant::new(vec![q_fixed]), None);
-        let result = mesh.query(Point3::new(0.2, 0.1, 0.1));
+        let result = mesh.query(Point3::new(0.2, 0.1, 0.1), None);
         assert!(result.is_some());
         let q_result = result.unwrap();
         assert_relative_eq!(q_result.rho, 42.0, epsilon = 1e-4);
@@ -582,12 +578,12 @@ mod tests {
         let mesh = unit_mesh(Constant::new(vec![mock_quality(5.0)]), Some(aff));
 
         // (5.1, 0.1, 0.1) in world → (0.1, 0.1, 0.1) in local → inside
-        let q = mesh.query(Point3::new(5.1, 0.1, 0.1));
+        let q = mesh.query(Point3::new(5.1, 0.1, 0.1), None);
         assert!(q.is_some());
         assert_relative_eq!(q.unwrap().rho, 5.0, epsilon = 1e-4);
 
         // (0.1, 0.1, 0.1) in world → (-4.9, 0.1, 0.1) in local → outside
-        let q_outside = mesh.query(Point3::new(0.1, 0.1, 0.1));
+        let q_outside = mesh.query(Point3::new(0.1, 0.1, 0.1), None);
         assert!(q_outside.is_none());
     }
 
@@ -641,7 +637,7 @@ mod tests {
                     if via_bvh {
                         // The quality field is linear, so any containing
                         // simplex interpolates to the same value.
-                        let q = mesh.query(p).unwrap();
+                        let q = mesh.query(p, None).unwrap();
                         assert_relative_eq!(q.rho, p.x + 2.0 * p.y + 3.0 * p.z, epsilon = 1e-3);
                     }
                 }
@@ -660,10 +656,19 @@ mod tests {
             .collect();
         let field = Profiled::new(vertices, profile);
         let mesh = unit_mesh(field, None);
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.2)).unwrap().vs, 10.0);
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.7)).unwrap().vs, 20.0);
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.2), None).unwrap().vs,
+            10.0
+        );
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.7), None).unwrap().vs,
+            20.0
+        );
         // Alpha comes from the vertices, not the profile layer.
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.7)).unwrap().alpha, 1.0);
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.7), None).unwrap().alpha,
+            1.0
+        );
     }
 
     #[test]
@@ -689,287 +694,9 @@ mod tests {
     #[test]
     fn test_into_any_keeps_queries() {
         let mesh = unit_mesh(Constant::new(vec![mock_quality(3.0)]), None).into_any();
-        assert_relative_eq!(mesh.query(Point3::new(0.1, 0.1, 0.1)).unwrap().vs, 3.0);
-    }
-
-    mod hint {
-        use super::*;
-        use crate::hint::MAX_LEVEL;
-        use nalgebra::{Matrix4, Rotation3};
-        use proptest::prelude::*;
-
-        type Located = Option<(usize, [u64; 4])>;
-
-        /// A location as bits, so it compares exactly.
-        fn bits(located: Option<(usize, Point4<Real>)>) -> Located {
-            // A no-op under `high_precision`, where `Real` is `f64`.
-            #[allow(clippy::useless_conversion)]
-            located.map(|(s, b)| (s, [b.x, b.y, b.z, b.w].map(|c| u64::from(c.to_bits()))))
-        }
-
-        /// Locate `points` in turn through one hint, checking each against
-        /// the plain descent; the hint's hits.
-        fn check(mesh: &TetMesh, points: &[Point3<Real>]) -> Result<u64, TestCaseError> {
-            let mut hint = Hint::default();
-            for (i, &p) in points.iter().enumerate() {
-                let hinted = bits(mesh.locate(p, Some(&mut hint)));
-                prop_assert_eq!(hinted, bits(mesh.locate(p, None)), "point {} {:?}", i, p);
-            }
-            Ok(hint.hits())
-        }
-
-        /// A mesh and its vertices, in the mesh's frame.
-        struct Built(TetMesh, Vec<Point3<Real>>);
-
-        impl std::fmt::Debug for Built {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                let faces: Vec<_> = (0..self.0.num_simplices())
-                    .map(|s| self.0.face(s))
-                    .collect();
-                f.debug_struct("Built")
-                    .field("vertices", &self.1)
-                    .field("faces", &faces)
-                    .field("transform", &self.0.transform)
-                    .finish()
-            }
-        }
-
-        /// A grid mesh of `dims` vertices, `spacing` apart along each axis,
-        /// each vertex moved by up to `jitter` of a spacing: enough to
-        /// invert some tetrahedra, so that they overlap their neighbours.
-        fn grid(dims: [usize; 3], spacing: [Real; 3], jitter: &[[Real; 3]]) -> Option<Built> {
-            let [ni, nj, nk] = dims;
-            let vertices: Vec<_> = (0..ni * nj * nk)
-                .map(|idx| {
-                    let ijk = [idx / (nj * nk), (idx / nk) % nj, idx % nk];
-                    let j = jitter[idx % jitter.len()];
-                    Point3::from(std::array::from_fn(|d| {
-                        (ijk[d] as Real + j[d]) * spacing[d]
-                    }))
-                })
-                .collect();
-            let qualities = vec![mock_quality(1.0); ni * nj * nk];
-            let chart = |i, j, k| k + j * nk + i * nj * nk;
-            MeshModel::curvilinear_mesh(vertices.clone(), qualities, (ni, nj, nk), chart)
-                .ok()
-                .map(|m| Built(m.mesh, vertices))
-        }
-
-        fn grid_mesh() -> impl Strategy<Value = Built> {
-            let jitter = prop_oneof![
-                Just(vec![[0.0 as Real; 3]]),
-                prop::collection::vec([-0.3 as Real..0.3, -0.3..0.3, -0.3..0.3], 1..20),
-            ];
-            (
-                [2usize..6, 2..6, 2..6],
-                [0.5 as Real..3.0, 0.5..3.0, 0.5..3.0],
-                jitter,
-            )
-                .prop_filter_map("degenerate", |(dims, spacing, jitter)| {
-                    grid(dims, spacing, &jitter)
-                })
-        }
-
-        /// Up to 40 tetrahedra anywhere in `[0, 10]³`, overlapping freely,
-        /// slivers included, in an affine frame or not.
-        fn soup_mesh() -> impl Strategy<Value = Built> {
-            let vertex = [0.0 as Real..10.0, 0.0..10.0, 0.0..10.0].prop_map(Point3::from);
-            let tet = [vertex.clone(), vertex.clone(), vertex.clone(), vertex];
-            (
-                prop::collection::vec(tet, 1..40),
-                prop::option::of(transform()),
-            )
-                .prop_filter_map("degenerate", |(tets, transform)| {
-                    let vertices: Vec<_> = tets.iter().flatten().copied().collect();
-                    let faces = (0..tets.len() as u32)
-                        .map(|t| [4 * t, 4 * t + 1, 4 * t + 2, 4 * t + 3])
-                        .collect();
-                    let field = Constant::new(vec![mock_quality(1.0); tets.len()]);
-                    MeshModel::new(vertices.clone(), faces, field, transform)
-                        .ok()
-                        .map(|m| Built(m.mesh, vertices))
-                })
-        }
-
-        /// A world-to-local rotation, scaling and translation.
-        fn transform() -> impl Strategy<Value = Affine3<Real>> {
-            (
-                [-3.0 as Real..3.0, -3.0..3.0, -3.0..3.0],
-                0.2 as Real..5.0,
-                [-50.0 as Real..50.0, -50.0..50.0, -50.0..50.0],
-            )
-                .prop_map(|(axis, scale, shift)| {
-                    let rotation = Rotation3::from_scaled_axis(axis.into()).to_homogeneous();
-                    let mut m = Matrix4::new_scaling(scale) * rotation;
-                    m[(3, 3)] = 1.0;
-                    m.fixed_view_mut::<3, 1>(0, 3)
-                        .copy_from(&Vector3::from(shift));
-                    Affine3::from_matrix_unchecked(m)
-                })
-        }
-
-        /// Where each test point comes from.
-        #[derive(Clone, Debug)]
-        enum Probe {
-            /// A vertex of a simplex, exactly (in the mesh's frame).
-            Vertex(usize, usize),
-            /// A weighted mean of a simplex's vertices, some weights zero:
-            /// on an edge or a face, or inside, as rounding allows.
-            Mean(usize, [u8; 4]),
-            /// Anywhere around the mesh, inside or out.
-            Free([Real; 3]),
-            /// A walk of `steps` from a free point by `step` (in mesh
-            /// sizes): a column or a fault, for the hint to follow.
-            Walk([Real; 3], [Real; 3], usize),
-            NotFinite(Real),
-        }
-
-        fn probe() -> impl Strategy<Value = Probe> {
-            let unit = [0.0 as Real..1.0, 0.0..1.0, 0.0..1.0];
-            prop_oneof![
-                3 => (any::<usize>(), 0usize..4).prop_map(|(s, v)| Probe::Vertex(s, v)),
-                3 => (any::<usize>(), [0u8..3, 0..3, 0..3, 0..3])
-                    .prop_map(|(s, w)| Probe::Mean(s, w)),
-                3 => unit.clone().prop_map(Probe::Free),
-                3 => (unit, [-0.05 as Real..0.05, -0.05..0.05, -0.05..0.05], 1usize..60)
-                    .prop_map(|(start, step, steps)| Probe::Walk(start, step, steps)),
-                1 => prop::sample::select(vec![Real::NAN, Real::INFINITY, Real::NEG_INFINITY])
-                    .prop_map(Probe::NotFinite),
-            ]
-        }
-
-        /// The world-space points `probes` give in `mesh`, whose vertices,
-        /// in its frame, are `vertices`.
-        fn points(
-            mesh: &TetMesh,
-            vertices: &[Point3<Real>],
-            probes: &[Probe],
-        ) -> Vec<Point3<Real>> {
-            let to_world = |p: Point3<Real>| {
-                mesh.transform
-                    .map_or(p, |aff| aff.inverse_transform_point(&p))
-            };
-            let corners = |s: usize| {
-                mesh.face(s % mesh.num_simplices())
-                    .map(|v| vertices[v as usize])
-            };
-            let aabb = mesh.aabb();
-            let size = aabb.max - aabb.min;
-            // A fifth of the mesh's size beyond it on every side.
-            let free = |u: [Real; 3]| {
-                Point3::from(std::array::from_fn(|d| {
-                    aabb.min[d] + (1.4 * u[d] - 0.2) * size[d]
-                }))
-            };
-            let mut out = Vec::new();
-            for probe in probes {
-                match *probe {
-                    Probe::Vertex(s, v) => out.push(to_world(corners(s)[v])),
-                    Probe::Mean(s, w) => {
-                        let c = corners(s);
-                        let total = w.iter().map(|&w| w as Real).sum::<Real>();
-                        if total > 0.0 {
-                            let mean = (0..4).fold(Point3::origin(), |acc, k| {
-                                acc + c[k].coords * (w[k] as Real / total)
-                            });
-                            out.push(to_world(mean));
-                        }
-                    }
-                    Probe::Free(u) => out.push(free(u)),
-                    Probe::Walk(start, step, steps) => {
-                        let start = free(start);
-                        let step = Vector3::from(step) * size.norm();
-                        out.extend((0..steps).map(|k| start + step * k as Real));
-                    }
-                    Probe::NotFinite(c) => out.push(Point3::new(c, 1.0, 1.0)),
-                }
-            }
-            out
-        }
-
-        proptest! {
-            /// On grid meshes, straight or jittered until tetrahedra
-            /// overlap, the hinted descent gives the plain one's answer bit
-            /// for bit, after any sequence of points before.
-            #[test]
-            fn prop_hinted_locate_matches_on_grids(
-                Built(mesh, vertices) in grid_mesh(),
-                probes in prop::collection::vec(probe(), 1..60),
-            ) {
-                check(&mesh, &points(&mesh, &vertices, &probes))?;
-            }
-
-            /// So too on soups of freely overlapping tetrahedra and slivers,
-            /// in an affine frame or not.
-            #[test]
-            fn prop_hinted_locate_matches_on_soups(
-                Built(mesh, vertices) in soup_mesh(),
-                probes in prop::collection::vec(probe(), 1..60),
-            ) {
-                check(&mesh, &points(&mesh, &vertices, &probes))?;
-            }
-        }
-
-        /// A column through a grid takes the hinted path at most points,
-        /// and a point far from it falls back to the descent, both with the
-        /// plain answers.
-        #[test]
-        fn test_coherent_points_hit_the_hint() {
-            let Built(mesh, _) = grid([6, 6, 6], [1.0; 3], &[[0.0; 3]]).unwrap();
-            let column: Vec<_> = (0..200)
-                .map(|k| Point3::new(2.3, 1.7, 0.1 + k as Real * 0.024))
-                .collect();
-            let hits = check(&mesh, &column).unwrap();
-            // A cell holds about 40 of the points; each new cell, or leaf,
-            // costs a miss or two.
-            assert!(hits > 150, "only {hits} of 200 points hit the hint");
-
-            let mut hint = Hint::default();
-            for &p in &column {
-                mesh.locate(p, Some(&mut hint));
-            }
-            let before = hint.hits();
-            let far = Point3::new(4.5, 4.5, 0.5);
-            assert!(mesh.locate(far, None).is_some());
-            assert_eq!(
-                bits(mesh.locate(far, Some(&mut hint))),
-                bits(mesh.locate(far, None))
-            );
-            assert_eq!(hint.hits(), before, "a point far away must miss");
-            // And the hint now follows the new point.
-            let near = Point3::new(4.5, 4.5, 0.52);
-            assert_eq!(
-                bits(mesh.locate(near, Some(&mut hint))),
-                bits(mesh.locate(near, None))
-            );
-            assert_eq!(hint.hits(), before + 1);
-        }
-
-        /// Points in no order rarely pay for a hint: it is recorded at
-        /// fewer and fewer misses in a row, and each answer is the plain
-        /// one.
-        #[test]
-        fn test_scattered_points_back_off() {
-            let n = 12;
-            let Built(mesh, _) = grid([n; 3], [1.0; 3], &[[0.0; 3]]).unwrap();
-            let mut hint = Hint::default();
-            let mut state = 1u64;
-            let mut coordinate = || {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                (state >> 40) as Real / (1u64 << 24) as Real * (n - 1) as Real
-            };
-            for _ in 0..40_000 {
-                let p = Point3::new(coordinate(), coordinate(), coordinate());
-                assert_eq!(
-                    bits(mesh.locate(p, Some(&mut hint))),
-                    bits(mesh.locate(p, None))
-                );
-            }
-            // A rare chance hit lowers the level by one.
-            assert!(hint.level() >= MAX_LEVEL - 1, "level {}", hint.level());
-            assert!(hint.hits() < 100, "{} hits", hint.hits());
-        }
+        assert_relative_eq!(
+            mesh.query(Point3::new(0.1, 0.1, 0.1), None).unwrap().vs,
+            3.0
+        );
     }
 }

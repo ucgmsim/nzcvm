@@ -59,7 +59,7 @@ fn bench_mesh_queries(c: &mut Criterion) {
                     // discarding it lets LLVM elide the whole lookup, so the
                     // benchmark would happily "pass" if `query` returned `None`
                     // unconditionally.
-                    b.iter(|| black_box(m.query(black_box(query))))
+                    b.iter(|| black_box(m.query(black_box(query), None)))
                 },
             );
         }
@@ -155,13 +155,12 @@ fn bench_batch_queries(c: &mut Criterion) {
     group.finish();
 }
 
-/// A column of points a tenth of a cell apart down the 48³ tomography, in
-/// order as a grid chunk passes them (k varying first): queried one by one
-/// (`plain`), and as a batch (`hinted`), whose hint starts each point's
-/// search where the point before was found. `scattered` is a batch of as
-/// many points spread over the tomography in no order, where the hint
-/// should back off and cost next to nothing over `scattered_plain`, the
-/// same points one by one.
+/// A batch of points a tenth of a cell apart down a column of the 48³
+/// tomography, in order as a grid chunk passes them (k varying first),
+/// where each point's search starts where the point before was found
+/// (`column`); and a batch of as many points spread over the tomography in
+/// no order, where that should back off and cost next to nothing
+/// (`scattered`).
 fn bench_column_queries(c: &mut Criterion) {
     let mut group = c.benchmark_group("Column_Query");
     let tree = ModelTree::new(vec![tree_model(grid_mesh(48, 0.0), 1)]);
@@ -178,16 +177,7 @@ fn bench_column_queries(c: &mut Criterion) {
     let scattered: Vec<_> = (0..400)
         .map(|_| Point4::new(coordinate(), coordinate(), coordinate(), 0.0))
         .collect();
-    for (name, points) in [("plain", &column), ("scattered_plain", &scattered)] {
-        group.bench_function(name, |b| {
-            b.iter(|| {
-                for &point in points {
-                    black_box(tree.query(black_box(point), None, 0, 255));
-                }
-            })
-        });
-    }
-    for (name, points) in [("hinted", &column), ("scattered", &scattered)] {
+    for (name, points) in [("column", &column), ("scattered", &scattered)] {
         group.bench_function(name, |b| {
             b.iter(|| {
                 let mut query = tree.batch_query();
