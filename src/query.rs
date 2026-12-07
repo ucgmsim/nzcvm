@@ -8,6 +8,8 @@ use serde::Serialize;
 pub struct QueryStats {
     pub aabb_tests: usize,
     pub simplex_tests: usize,
+    /// Models that contain the point, including any below the one the blend
+    /// stops at.
     pub hit_count: usize,
     pub output: Option<Quality>,
     /// Wall-clock time for the full query in nanoseconds.

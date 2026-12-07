@@ -320,8 +320,8 @@ impl Query for ModelTree {
                     // Intentionally continue blending past saturation so that
                     // `contributions` is a complete record of every model that
                     // was visited, not just those that contributed before
-                    // saturation.  The `termination` index marks the point at
-                    // which further blending became a no-op.
+                    // saturation.  The `termination` index marks the first hit
+                    // that `query` doesn't blend.
                     current.blend(&q)
                 }
             });
@@ -654,7 +654,7 @@ mod tests {
         let bvh = Bvh::build(&mut models);
         let q =
             blend_accumulate(None, priority_ray_iterator(&bvh, &models, PT, 0.0, 255.0)).unwrap();
-        assert_eq!(q.alpha, 1.0);
+        assert_eq!(q, models[1].quality.blend(&models[3].quality));
         assert_eq!(locations(&models), vec![0, 1, 0, 1]);
     }
 
