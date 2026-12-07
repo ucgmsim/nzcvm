@@ -72,7 +72,9 @@ def _query(tree: ModelTree, coords: list[np.ndarray], sort: bool) -> np.ndarray:
 def test_shuffled_points_give_shuffled_rows(
     model_tree: ModelTree, points: list[np.ndarray], sort: bool
 ) -> None:
-    given = _query(model_tree, points, sort)
+    # The reference is always the given order, so with sort=True this also
+    # checks that sorting doesn't change the results.
+    given = _query(model_tree, points, sort=False)
     # Some points hit and some miss.
     assert 0.1 < (given[:, 5] > 0).mean() < 0.9
 
