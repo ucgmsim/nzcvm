@@ -55,7 +55,9 @@ def columns(models_path: Path) -> list[np.ndarray]:
     its nodes, where several tetrahedra meet, and between them."""
     dem = Surface.load(models_path.parent / "dem.zarr")
     mesh = xr.load_dataset(models_path / "tomography.zarr")
-    local = np.c_[mesh.x.values, mesh.y.values, mesh.z.values].astype(np.float64)
+    local = np.stack(
+        [mesh[axis].to_numpy() for axis in "xyz"], axis=1, dtype=np.float64
+    )
     # World to model frame, for row vectors.
     to_local = np.asarray(mesh.attrs["transform"], dtype=np.float64)
     world = (np.c_[local, np.ones(len(local))] @ np.linalg.inv(to_local))[:, :3]
