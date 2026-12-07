@@ -99,7 +99,7 @@ def main(
     # Apparent surface Vs30 (m/s) at each point, the taper's near-surface endpoint.
     vs_bpv_top = (vs0 + (vs_depth - vs0) * (dem_depth / vs30_taper_depth)) * 1000.0
 
-    gtl_qualities = ely_taper._ely_vs_profile(
+    gtl_qualities = ely_taper.ely_vs_components(
         depth=bpv_depth,
         vs30=vs_bpv_top,
         vp_at_z_t=xr.full_like(dset.vp, vp_full),
@@ -114,12 +114,12 @@ def main(
     def masked(inside: xr.DataArray, outside) -> xr.DataArray:
         return xr.where(gtl_mask, inside, outside).astype(np.float32)
 
-    dset["vs"] = masked(gtl_qualities.vs, vs_full)
-    dset["vp"] = masked(gtl_qualities.vp, vp_full)
-    dset["rho"] = masked(gtl_qualities.rho, rho_full)
+    dset["vs"] = masked(gtl_qualities["vs"], vs_full)
+    dset["vp"] = masked(gtl_qualities["vp"], vp_full)
+    dset["rho"] = masked(gtl_qualities["rho"], rho_full)
     if "qp" in dset.data_vars:
-        dset["qp"] = masked(gtl_qualities.qp, dset["qp"])
-        dset["qs"] = masked(gtl_qualities.qs, dset["qs"])
+        dset["qp"] = masked(gtl_qualities["qp"], dset["qp"])
+        dset["qs"] = masked(gtl_qualities["qs"], dset["qs"])
 
     dset.to_zarr(output, mode="w")
     print(f"Saved tapered Banks Peninsula Volcanics model to {output}")

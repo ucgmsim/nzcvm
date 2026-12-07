@@ -13,8 +13,9 @@ basins. The groups are:
     offshore model, and of a curved fault surface show the cost per point.
 ``micro/``
     The xarray wrappers around the Rust hot loops: ``qualities.blend``,
-    ``QualitiesSchema`` construction and ``ModelTree.query_many``, each with
-    the plain call it wraps for reference. The Rust query alone
+    ``QualitiesSchema`` and ``make_qualities`` construction and
+    ``ModelTree.query_many``, each with the plain call it wraps for
+    reference. The Rust query alone
     (``query_many_raw``) also runs on the same points in spatial and in
     shuffled order, and on points inside and outside the basins.
 ``surface/``
@@ -57,7 +58,7 @@ from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
-from nzcvm.grids.grid import Grid
+from nzcvm.grids.grid import ColumnSubset, Grid
 from nzcvm.grids.points import points_grid
 from nzcvm.layers.core import Layer
 from nzcvm.layers.pipeline import build_pipeline
@@ -290,20 +291,39 @@ def _qualities(n: int, seed: int) -> Qualities:
     return QualitiesSchema.from_dataset(xr.Dataset(values))
 
 
-def _blend(n: int, sparse: bool) -> Callable[[], Qualities]:
+#: Fraction of the points that each blend mask selects. The sparse mask is like
+#: the one the Ely taper leaves when few points are shallow.
+MASKS = {"no_mask": None, "sparse_mask": 0.01, "dense_mask": 0.9}
+
+
+def _blend(n: int, mask: str) -> Callable[[], Qualities]:
+    """Blend every point, or as the layers blend under a mask: on the
+    :class:`ColumnSubset` it selects, written back into *out*."""
     lhs, out = _qualities(n, 0), _qualities(n, 1)
-    # A sparse mask, as the Ely taper leaves when few points are shallow.
-    where = (
-        np.random.default_rng(2).uniform(size=_columns(n)) < 0.01 if sparse else None
+    fraction = MASKS[mask]
+    if fraction is None:
+        return lambda: qualities.blend(lhs, out, out=out)
+    where = xr.DataArray(
+        np.random.default_rng(2).uniform(size=_columns(n)) < fraction,
+        dims=(Coordinate.I, Coordinate.J, Coordinate.K),
     )
-    return lambda: qualities.blend(lhs, out, out=out, where=where)
+    subset = ColumnSubset.from_mask(where)
+    subset_lhs, subset_where = subset.select(lhs), subset.select(where)
+
+    def blend_subset() -> Qualities:
+        background = subset.select(out)
+        qualities.blend(subset_lhs, background, out=background)
+        subset.write(background, out, where=subset_where)
+        return out
+
+    return blend_subset
 
 
 def _schema(n: int, how: str) -> Callable[[], object]:
     dims = (Coordinate.I, Coordinate.J, Coordinate.K)
     arrays = {
-        component: xr.DataArray(np.ones(_columns(n), np.float32), dims=dims)
-        for component in Component
+        name: xr.DataArray(np.ones(_columns(n), np.float32), dims=dims)
+        for name in qualities.COMPONENTS
     }
     dataset = xr.Dataset(arrays)
     match how:
@@ -311,6 +331,8 @@ def _schema(n: int, how: str) -> Callable[[], object]:
             return lambda: QualitiesSchema.new(**arrays)
         case "from_dataset":
             return lambda: QualitiesSchema.from_dataset(dataset)
+        case "make_qualities":
+            return lambda: qualities.make_qualities(arrays)
         case "plain_dataset":
             return lambda: xr.Dataset(arrays)
     raise ValueError(how)
@@ -421,19 +443,15 @@ def _micro_cases() -> list[Case]:
     for n, label in ((SMALL, f"{SMALL}"), (LARGE, "1e5")):
         cases += [
             Case(
-                f"micro/blend[no_mask_{label}]",
-                functools.partial(_blend, n, False),
+                f"micro/blend[{mask}_{label}]",
+                functools.partial(_blend, n, mask),
                 repeat=20,
                 points=n,
-            ),
-            Case(
-                f"micro/blend[sparse_mask_{label}]",
-                functools.partial(_blend, n, True),
-                repeat=20,
-                points=n,
-            ),
+                memory=n == LARGE,
+            )
+            for mask in MASKS
         ]
-    for how in ("new", "from_dataset", "plain_dataset"):
+    for how in ("new", "from_dataset", "make_qualities", "plain_dataset"):
         cases.append(
             Case(
                 f"micro/qualities_schema[{how}_{SMALL}]",

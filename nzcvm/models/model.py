@@ -28,7 +28,6 @@ from rich.console import Console, ConsoleOptions, RenderResult
 from rich.tree import Tree
 
 from nzcvm import nzcvm, registry  # ty: ignore[unresolved-import]
-from nzcvm.components import Component
 from nzcvm.models.mesh import (
     ModelType,
     TetrahedralMesh,
@@ -40,7 +39,7 @@ from nzcvm.nzcvm import (  # ty: ignore[unresolved-import]
     QueryCoordinates,
     QueryParams,
 )
-from nzcvm.qualities import Qualities, QualitiesSchema, Quality
+from nzcvm.qualities import COMPONENTS, DIMS, Qualities, Quality, make_qualities
 from nzcvm.query import ModelRange
 
 MB = 1 / (1024 * 1024)
@@ -584,23 +583,39 @@ class ModelTree:
         --------
         ModelTree.query : Same query logic outside of the pipeline
         """
-        x, y, z, depth = xr.broadcast(x, y, z, depth)
-        darr = xr.apply_ufunc(
-            self._query_many_raw,
-            x,
-            y,
-            z,
-            depth,
-            input_core_dims=[[], [], [], []],
-            output_core_dims=[["component"]],
-            kwargs={"model_range": model_range},
+        # The variables of one grid share their dims, shape and coordinates,
+        # so broadcasting and aligning them wouldn't change anything. Skipping
+        # both, and apply_ufunc, takes a 100-point query from 4.58 ms to
+        # 292 µs, against 64 µs for the raw query.
+        layout = x.coords.variables
+        share_layout = all(
+            array.dims == x.dims
+            and array.shape == x.shape
+            and array.coords.variables.keys() == layout.keys()
+            and all(array.coords.variables[name] is layout[name] for name in layout)
+            for array in (y, z, depth)
         )
-        dset = darr.assign_coords(component=list(Component)).to_dataset(dim="component")
-        # The Qualities schema fixes the dims to (i, j, k), so only grid-shaped
-        # queries (as from the pipeline) can become Qualities.
-        if dset.vs.dims == ("i", "j", "k"):
-            return QualitiesSchema.from_dataset(dset)
-        return dset
+        coords = x.coords
+        if not share_layout:
+            x, y, z, depth = xr.broadcast(x, y, z, depth)
+            coords = xr.merge(
+                [array.coords.to_dataset() for array in (x, y, z, depth)],
+                compat="no_conflicts",
+            ).coords
+        values = self._query_many_raw(
+            x.data, y.data, z.data, depth.data, model_range=model_range
+        )
+        components = {
+            name: values[..., column] for column, name in enumerate(COMPONENTS)
+        }
+        # The Qualities dims are (i, j, k), so only grid-shaped queries (as
+        # from the pipeline) can become Qualities.
+        if x.dims == DIMS:
+            return make_qualities(components, coords)
+        return xr.Dataset(
+            {name: (x.dims, array) for name, array in components.items()},
+            coords=coords,
+        )
 
     def view(self) -> Tree:
         """Return a :class:`rich.tree.Tree` representation of the model tree."""
