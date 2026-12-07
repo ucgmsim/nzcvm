@@ -36,7 +36,7 @@ from nzcvm.layers.dummy import ConstantLayer, CountingLayer, RecordingLayer
 from nzcvm.layers.offshore import OffshoreBasinLayer, OffshoreModel
 from nzcvm.qualities import Qualities
 from nzcvm.query import ModelRange
-from tests.conftest import make_grid
+from tests.conftest import assert_columns_independent, make_grid
 
 # Layers have a spatial domain (``Layer.geometry``).
 GEOM = shapely.box(171.9, -43.6, 172.1, -43.4)
@@ -577,7 +577,10 @@ OFFSHORE_VS = 777.0
 
 
 class _OutcroppingBasinLayer(Layer):
-    """Terminal stub: a basin outcrops over ``i == 0`` but bottoms out at 50 m.
+    """Terminal stub: a basin outcrops over ``x < 0`` but bottoms out at 50 m.
+
+    The basin keys on ``x``, as a model does, rather than on the position in
+    the grid, since a layer may pass on only some of a chunk's columns.
 
     This is precisely the case the lateral veto exists for.  Below the basin
     bottom the basin is absent (``alpha == 0``), so alpha compositing on its
@@ -595,9 +598,7 @@ class _OutcroppingBasinLayer(Layer):
         from nzcvm.qualities import QualitiesSchema
 
         shape = grid.x.shape
-        in_basin = np.zeros(shape, dtype=bool)
-        in_basin[0] = True
-        in_basin &= grid.depth.values < BASIN_BOTTOM_DEPTH
+        in_basin = (grid.x.values < 0.0) & (grid.depth.values < BASIN_BOTTOM_DEPTH)
 
         background = 0.0 if model_range == ModelRange.BASINS else TOMO_VS
         vs = np.where(in_basin, BASIN_VS, background).astype(np.float32)
@@ -643,8 +644,16 @@ def _offshore_config() -> OffshoreBasinConfig:
 
 
 def _run_offshore(depth0: float) -> Qualities:
-    """Run the offshore layer over an entirely offshore grid at *depth0*."""
+    """Run the offshore layer over an entirely offshore grid at *depth0*.
+
+    The basin lies under the columns at ``i == 0``.
+    """
     grid = make_grid(nx=2, ny=2, nz=2, depth0=depth0)
+    grid["x"] = grid.x.copy(
+        data=np.broadcast_to(
+            np.array([-1.0, 1.0], np.float32)[:, None, None], (2, 2, 2)
+        ).copy()
+    )
     grid[Coordinate.COASTLINE] = (
         (Coordinate.I, Coordinate.J),
         np.full((2, 2), 5_000.0, dtype=np.float32),  # 5 km offshore everywhere
@@ -672,6 +681,38 @@ def test_offshore_veto_holds_below_the_basin_bottom(depth0: float) -> None:
 
     assert not np.any(np.isclose(vs[0], OFFSHORE_VS))
     assert np.all(np.isclose(vs[1], OFFSHORE_VS))
+
+
+@given(
+    columns=st.lists(
+        st.tuples(
+            st.sampled_from([-1.0, 1.0]),  # x: under the basin or not
+            st.sampled_from([-100.0, 0.0, 5000.0]),  # coastline distance
+        ),
+        min_size=1,
+        max_size=4,
+    ),
+    nz=st.integers(1, 4),
+    data=st.data(),
+)
+def test_offshore_column_result_does_not_depend_on_the_chunk(
+    columns: list[tuple[float, float]], nz: int, data: st.DataObject
+) -> None:
+    """Each column of a chunk gets what it gets in a chunk of its own."""
+    x, coastline = (
+        xr.DataArray(np.array(values, np.float32), dims=Coordinate.I)
+        for values in zip(*columns, strict=True)
+    )
+    grid = make_grid(nx=len(columns), ny=1, nz=nz)
+    depth = hnp.arrays(
+        np.float32, grid.depth.shape, elements=st.floats(0, 1500, width=32)
+    )
+    grid["depth"] = grid.depth.copy(data=data.draw(depth))
+    grid["x"] = x.broadcast_like(grid.x).transpose(*grid.x.dims)
+    grid[Coordinate.COASTLINE] = coastline.broadcast_like(grid.x.isel(k=0))
+    layer = OffshoreBasinLayer(_offshore_config(), GEOM, _OutcroppingBasinLayer(GEOM))
+
+    assert_columns_independent(layer, grid)
 
 
 def _velocity_layer(bottom_depth: float, vs: float) -> VelocityModel1D:

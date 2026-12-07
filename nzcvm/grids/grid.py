@@ -1,8 +1,9 @@
 import dataclasses
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Self
 
 import numpy as np
+import numpy.typing as npt
 import shapely
 import xarray as xr
 from xarray_dataclasses import AsDataset, Attr, Coord, Data, DataOptions
@@ -71,6 +72,118 @@ RESERVED_COORDINATES: frozenset[str] = frozenset(
     + [Coordinate.I, Coordinate.J, Coordinate.K, Coordinate.COASTLINE]
     + list(Component)
 )
+
+
+@dataclass(frozen=True)
+class ColumnSubset:
+    """Some columns of a grid chunk, cut down to their top levels.
+
+    A layer with extra work at only some points of a chunk runs that work
+    on a subset of the chunk, then writes the results back into the
+    chunk's result.  The subset contains every column with at least one such
+    point, from the top level down to the deepest level any of them
+    reaches.  It lays the columns out along ``i``, with ``j`` of length
+    one: a column grid becomes ``(n, 1, levels)`` and a points grid
+    ``(n, 1, 1)``.
+
+    The subset drops lateral neighbours and the levels below its deepest
+    one, so whatever runs on it must read no more than each point and the
+    column above it.
+
+    Attributes
+    ----------
+    i, j :
+        Indices of the selected columns along ``i`` and ``j`` in the chunk.
+    levels :
+        Number of levels kept from the top of each column.
+    """
+
+    i: npt.NDArray[np.intp]
+    j: npt.NDArray[np.intp]
+    levels: int
+
+    @classmethod
+    def from_mask(cls, mask: xr.DataArray) -> Self:
+        """Select the columns and levels holding the points in *mask*.
+
+        Parameters
+        ----------
+        mask :
+            Boolean mask on the chunk's ``(i, j, k)`` dims.
+
+        Returns
+        -------
+        ColumnSubset
+            A subset representing every column with at least one true value
+            in *mask*, with a depth equal to the deepest true value in
+            *mask*.
+
+        Raises
+        ------
+        ValueError
+            If *mask* has no true value.
+        """
+        is_selected = mask.any(Coordinate.K).transpose(Coordinate.I, Coordinate.J)
+        i, j = np.nonzero(is_selected.values)
+        if i.size == 0:
+            raise ValueError("A column subset needs at least one point.")
+        is_level_used = mask.any((Coordinate.I, Coordinate.J)).values
+        levels = int(np.flatnonzero(is_level_used)[-1]) + 1
+        return cls(i, j, levels)
+
+    def select[D: xr.Dataset | xr.DataArray](self, data: D) -> D:
+        """Cut the subset out of *data*, which lies on the subset's chunk.
+
+        Parameters
+        ----------
+        data :
+            A grid chunk, the qualities on one, or a mask over one.  Its
+            variables lie on ``(i, j)`` or ``(i, j, k)``.
+
+        Returns
+        -------
+        Dataset or DataArray
+            *data* on the subset's columns and levels, with ``j`` of length
+            one and without index coordinates on ``i`` or ``j``.
+        """
+        column = {
+            Coordinate.I: xr.DataArray(self.i, dims=Coordinate.I),
+            Coordinate.J: xr.DataArray(self.j, dims=Coordinate.I),
+            Coordinate.K: slice(0, self.levels),
+        }
+        # The chunk's own column indices don't index the subset.
+        data = data.drop_vars([Coordinate.I, Coordinate.J], errors="ignore")
+        subset = data.isel(column, missing_dims="ignore")
+        return subset.expand_dims(Coordinate.J, axis=1)
+
+    def write(self, values: xr.Dataset, out: xr.Dataset, where: xr.DataArray) -> None:
+        """Write *values*, computed on the subset, into *out* in place.
+
+        Parameters
+        ----------
+        values :
+            Results on the subset, with variables on ``(i, j, k)``.
+        out :
+            Results on the subset's chunk, with the same variables.
+        where :
+            Boolean mask on the subset, true where *values* replace *out*.
+        """
+        column, _, level = np.nonzero(
+            where.transpose(Coordinate.I, Coordinate.J, Coordinate.K).values
+        )
+        level = xr.DataArray(level, dims="point")
+        subset_point = {
+            Coordinate.I: xr.DataArray(column, dims="point"),
+            Coordinate.J: 0,
+            Coordinate.K: level,
+        }
+        chunk_point = {
+            Coordinate.I: xr.DataArray(self.i[column], dims="point"),
+            Coordinate.J: xr.DataArray(self.j[column], dims="point"),
+            Coordinate.K: level,
+        }
+        for name, array in values.data_vars.items():
+            out[name][chunk_point] = array.isel(subset_point)
 
 
 def grid_like_at_depth(grid: Grid, depth: float) -> Grid:

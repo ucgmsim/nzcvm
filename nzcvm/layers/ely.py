@@ -13,7 +13,7 @@ from nzcvm import qualities
 from nzcvm.config.layers.ely import ElyLayerConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.ely_taper import ely_vs_profile
-from nzcvm.grids.grid import grid_like_at_depth
+from nzcvm.grids.grid import ColumnSubset, grid_like_at_depth
 from nzcvm.layers.core import Layer
 from nzcvm.models.surface import Surface
 from nzcvm.query import ModelRange
@@ -54,10 +54,15 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
 
         depth_t = self.config.depth_t
         is_in_taper = (grid.depth < depth_t) & (grid[Coordinate.COASTLINE] <= 1e-6)
+        result = self.next_layer(grid, model_range=model_range)
         # If the whole chunk is below the taper, skip Ely entirely.
         if not is_in_taper.any():
             logger.debug("Chunk outside taper, skipping Ely taper calculation.")
-            return self.next_layer(grid, model_range=model_range)
+            return result
+
+        subset = ColumnSubset.from_mask(is_in_taper)
+        columns = subset.select(grid)
+        is_in_taper = subset.select(is_in_taper)
 
         # Basins composite over the tapered tomography, so a column under a
         # basin keeps the basin's own qualities and gets the taper only in
@@ -65,13 +70,13 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         basins = (
             None
             if model_range == ModelRange.TOMOGRAPHY
-            else self.next_layer(grid, model_range=ModelRange.BASINS)
+            else self.next_layer(columns, model_range=ModelRange.BASINS)
         )
 
-        safe_depth = grid.depth.clip(max=depth_t)
+        safe_depth = columns.depth.clip(max=depth_t)
 
-        x_top = grid.x.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
-        y_top = grid.y.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
+        x_top = columns.x.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
+        y_top = columns.y.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
 
         vs30 = xr.apply_ufunc(
             self.interpolator.transform,
@@ -87,15 +92,14 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         # Select a z-layer of the block.
         # The array [0] as the selection is important because it preserves the k
         # axis for downstream layers.
-        reference_rock_layer = grid_like_at_depth(grid, depth_t)
+        reference_rock_layer = grid_like_at_depth(columns, depth_t)
 
         # Calculate bounding taper qualities using *only* the tomography.
-        # Calling squeeze here drops the phony K dimension kept around to
-        # calculate the qualities at the surface layer.
+        # Squeeze only K: a subset of one column has i and j of length one.
         logger.debug("Calculating taper qualities")
         taper_qualities = self.next_layer(
             reference_rock_layer, model_range=ModelRange.TOMOGRAPHY
-        ).squeeze()
+        ).squeeze(Coordinate.K, drop=True)
 
         ely_qualities = ely_vs_profile(
             safe_depth,
@@ -105,13 +109,17 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             depth_t=depth_t,
         )
 
-        # Get background for all points in this chunk (becomes the out buffer).
-        background = self.next_layer(grid, model_range=ModelRange.TOMOGRAPHY)
-
-        qualities.blend(
-            ely_qualities, background, out=background, where=is_in_taper.values
+        # The tomography on the subset becomes the out buffer. With the
+        # tomography range the chunk's result already is the tomography.
+        background = (
+            subset.select(result)
+            if model_range == ModelRange.TOMOGRAPHY
+            else self.next_layer(columns, model_range=ModelRange.TOMOGRAPHY)
         )
+
+        qualities.blend(ely_qualities, background, out=background)
         if basins is not None:
             qualities.blend(basins, background, out=background)
 
-        return background
+        subset.write(background, result, where=is_in_taper)
+        return result

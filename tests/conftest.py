@@ -15,6 +15,7 @@ from hypothesis import HealthCheck, settings
 
 from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
 from nzcvm.config.layers.core import LayerConfig
+from nzcvm.coordinates import Coordinate
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.layers.core import Layer
 from nzcvm.qualities import Qualities, QualitiesSchema
@@ -235,3 +236,15 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         [pytest.param(p, marks=pytest.mark.real_data) for p in paths],
         ids=[p.stem for p in paths],
     )
+
+
+def assert_columns_independent(
+    layer: Layer, grid: Grid, model_range: ModelRange = ModelRange.ALL
+) -> None:
+    """Assert each column of *grid* gets from *layer* what it gets alone."""
+    result = layer(grid, model_range)
+    for i in range(grid.sizes[Coordinate.I]):
+        column = {Coordinate.I: [i]}
+        xr.testing.assert_equal(
+            layer(grid.isel(column), model_range), result.isel(column)
+        )
