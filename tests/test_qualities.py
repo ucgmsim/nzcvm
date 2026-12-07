@@ -46,7 +46,7 @@ def _qualities(shape: tuple[int, ...], seed: int) -> Qualities:
 
 
 def _rows(data: Qualities) -> np.ndarray:
-    return np.stack([data[name].values for name in COMPONENTS], axis=-1)
+    return np.stack([data[name].to_numpy() for name in COMPONENTS], axis=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ def test_make_qualities_builds_what_the_schema_builds(shape: tuple[int, ...]) ->
     xr.testing.assert_identical(result, QualitiesSchema.new(**arrays))
     assert type(result) is Qualities
     for name in COMPONENTS:
-        assert np.shares_memory(result[name].values, arrays[name].values)
+        assert np.shares_memory(result[name].to_numpy(), arrays[name].to_numpy())
 
 
 def test_make_qualities_takes_arrays_and_variables_with_coords() -> None:
@@ -91,7 +91,7 @@ def test_make_qualities_rejects_missing_components_and_other_dims() -> None:
     with pytest.raises(ValueError, match="exactly the components"):
         qualities.make_qualities({k: v for k, v in arrays.items() if k != "qs"})
     arrays["vp"] = arrays["vp"].transpose("k", "i", "j")
-    with pytest.raises(ValueError, match="not"):
+    with pytest.raises(ValueError, match="is on"):
         qualities.make_qualities(arrays)
 
 
@@ -150,6 +150,18 @@ def test_blend_rejects_other_shapes() -> None:
     lhs, rhs = _qualities((4, 1, 1), 0), _qualities((5, 1, 1), 1)
     with pytest.raises(ValueError, match="shape"):
         qualities.blend(lhs, rhs, out=rhs)
+
+
+def test_blend_needs_out_under_a_mask() -> None:
+    lhs, rhs = _qualities((4, 1, 1), 0), _qualities((4, 1, 1), 1)
+    with pytest.raises(ValueError, match="needs out"):
+        qualities.blend(lhs, rhs, where=np.ones((4, 1, 1), dtype=bool))
+
+
+def test_blend_rejects_an_out_it_cannot_write_into() -> None:
+    lhs, rhs = _qualities((4, 1, 1), 0), _qualities((4, 1, 1), 1)
+    with pytest.raises(TypeError, match="NumPy"):
+        qualities.blend(lhs, rhs, out=rhs.chunk())
 
 
 # ---------------------------------------------------------------------------

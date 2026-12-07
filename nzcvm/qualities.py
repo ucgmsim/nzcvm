@@ -1,7 +1,7 @@
 import math
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 import numpy as np
 import xarray as xr
@@ -95,7 +95,7 @@ COMPONENTS: tuple[str, ...] = tuple(component.value for component in Component)
 
 
 def make_qualities(
-    components: Mapping[Any, xr.DataArray | xr.Variable | np.ndarray],
+    components: Mapping[str, xr.DataArray | xr.Variable | np.ndarray],
     coords: xr.Coordinates | None = None,
 ) -> Qualities:
     """Build a :class:`Qualities` cheaply from its six components.
@@ -223,19 +223,17 @@ def blend(
     Raises
     ------
     ValueError
-        If *lhs*, *rhs* and *out* aren't all the same shape.
-
-    Notes
-    -----
-    The blend runs on blocks of about :data:`BLEND_BLOCK` points, which
-    bounds its scratch memory.  It skips a block with no point under
-    *where*.
+        If *lhs*, *rhs* and *out* aren't all the same shape, or *where* is
+        given without *out*.
+    TypeError
+        If *out* isn't held in NumPy arrays, such as when it is dask-backed.
     """
     # Straight on the arrays, in blocks, rather than through xr.concat and
     # apply_ufunc: 91 µs against 6.2 ms for 100 points, and 3.5 ms against
     # 11 ms for 1e5, with scratch memory bounded by the block.
     if out is None:
-        where = None
+        if where is not None:
+            raise ValueError("A blend under a mask needs out to keep the rest.")
         coords = xr.merge(
             [lhs.coords.to_dataset(), rhs.coords.to_dataset()], join="exact"
         ).coords
