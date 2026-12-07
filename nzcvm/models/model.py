@@ -80,7 +80,8 @@ class QueryStats(DataClassDictMixin):
     simplex_tests :
         Number of simplex (tetrahedron) containment tests performed.
     hit_count :
-        Number of simplices that contained the query point.
+        Number of models that contain the query point, including any below
+        the one the blend stops at.
     output :
         Final blended quality, or ``None`` when the point lies outside the
         model.
