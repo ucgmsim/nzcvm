@@ -130,7 +130,7 @@ def points_at_depth(
         The points as :func:`points_grid` lays them out, with each point's
         depth below the ground under it.
     """
-    x, y, depth = np.broadcast_arrays(x, y, depth)
+    x, y = np.broadcast_arrays(x, y)
     ground = surface.transform(x, y, extrapolate=True)
     return _lay_out_points(x, y, depth + ground, ground, projection, name)
 
@@ -145,7 +145,7 @@ def _lay_out_points(
 ) -> Grid:
     """:func:`points_grid` with *ground*, the ground's elevation under each point."""
     x, y, z, ground = (
-        np.ravel(values).astype(np.float32)
+        np.ravel(values).astype(np.float32, copy=False)
         for values in np.broadcast_arrays(x, y, z, ground)
     )
     if x.size == 0:
@@ -174,6 +174,8 @@ def _lay_out_points(
         name=name,
         resolution=np.nan,
         solver=Solver.PHYSICAL.value,
+        # A box rather than a MultiPoint of every point, which cost more to
+        # build than the rest of the grid and which nothing reads.
         geometry=shapely.box(x.min(), y.min(), x.max(), y.max()),
         origin_lon=np.float32(origin_lon),
         origin_lat=np.float32(origin_lat),

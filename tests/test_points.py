@@ -115,9 +115,6 @@ def test_fills_the_schema(topography: Surface) -> None:
     assert grid.attrs["geometry"].equals(
         shapely.box(POINTS_X.min(), POINTS_Y.min(), POINTS_X.max(), POINTS_Y.max())
     )
-    assert grid.attrs["geometry"].covers(
-        shapely.MultiPoint(np.column_stack((POINTS_X, POINTS_Y)))
-    )
     # Christchurch, give or take.
     assert grid.attrs["origin_lon"] == pytest.approx(172.6, abs=0.2)
     assert grid.attrs["origin_lat"] == pytest.approx(-43.5, abs=0.2)

@@ -50,21 +50,24 @@ def plane(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _store(tmp_path_factory.mktemp("plane") / "plane.zarr", values)
 
 
+#: A window over the middle of the surfaces.
+MIDDLE = (X0 + 300.0, Y0 + 400.0, X0 + 700.0, Y0 + 900.0)
+
+
 def _read_by(how: str, path: Path, patch: pytest.MonkeyPatch) -> Surface:
     """*path* read lazily as one block, lazily point by point, held in part,
     held whole, or loaded."""
-    nodes = {"block": 1 << 40, "pointwise": 0}.get(how, 1 << 20)
-    patch.setattr(surface_module, "SLICE_READ_NODES", nodes)
-    patch.setattr(surface_module, "SLICE_READ_NODES_PER_POINT", min(nodes, 16))
+    if how == "pointwise":
+        patch.setattr(surface_module, "SLICE_READ_NODES", 0)
+        patch.setattr(surface_module, "SLICE_READ_NODES_PER_POINT", 0)
     lazy = Surface.load(path)
-    middle = (X0 + 300.0, Y0 + 400.0, X0 + 700.0, Y0 + 900.0)
-    return {
-        "block": lazy,
-        "pointwise": lazy,
-        "window": lazy.hold(middle),
-        "all": lazy.hold(),
-        "in_memory": Surface.from_dataset(xr.open_zarr(path).load()),
-    }[how]
+    if how == "window":
+        return lazy.hold(MIDDLE)
+    if how == "all":
+        return lazy.hold()
+    if how == "in_memory":
+        return Surface.from_dataset(xr.open_zarr(path).load())
+    return lazy
 
 
 coordinates = st.floats(-100.0, SPACING * max(SHAPE) + 100.0) | st.just(np.nan)
@@ -113,13 +116,9 @@ def test_transform_outside_is_nan_unless_extrapolated(plane: Path) -> None:
 def test_a_held_window_reads_nothing_inside_it(
     rough: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held = Surface.load(rough).hold((X0 + 300.0, Y0 + 400.0, X0 + 700.0, Y0 + 900.0))
-    reads = []
-    monkeypatch.setattr(
-        Surface, "_read_corners", lambda self, ix, iy: reads.append(ix.size)
-    )
+    held = Surface.load(rough).hold(MIDDLE)
+    monkeypatch.setattr(xr.DataArray, "isel", lambda *_, **__: pytest.fail("read"))
     held.transform(np.array([X0 + 500.0]), np.array([Y0 + 600.0]))
-    assert reads == []
 
 
 def test_points_at_depth_places_points_at_their_depth(plane: Path) -> None:
