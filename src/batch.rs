@@ -11,7 +11,7 @@
 
 use bvh::aabb::Aabb;
 use nalgebra::Point4;
-use ndarray::{ArrayView1, ArrayViewMut2};
+use ndarray::{ArrayView1, ArrayViewMut2, aview1, azip};
 
 use crate::morton;
 use crate::query::Query;
@@ -38,7 +38,7 @@ impl Coordinates<'_> {
     /// from: `(x, y, z)`. Elevation and depth differ by the smooth
     /// topography, so either would order points alike; `z` is what the
     /// outer BVH prunes on.
-    fn keys(&self) -> impl ExactSizeIterator<Item = [f64; 3]> + '_ {
+    fn keys(&self) -> impl ExactSizeIterator<Item = [f64; 3]> + Clone + '_ {
         let xyz = self.x.iter().zip(&self.y).zip(&self.z);
         xyz.map(|((&x, &y), &z)| [x, y, z].map(f64::from))
     }
@@ -59,7 +59,7 @@ pub fn query_into<Q: Query>(
     sort: bool,
 ) {
     let n = coords.len();
-    let permutation = sort.then(|| morton_order(|| coords.keys()));
+    let permutation = sort.then(|| morton_order(coords.keys()));
     // Blocks of points: their indices, and their coordinates. In Morton
     // order the coordinates of a block are read ahead of its queries, so
     // their cache misses overlap: on 1e6 scattered points of the synthetic
@@ -69,33 +69,28 @@ pub fn query_into<Q: Query>(
     // both orders share one `query` call site; with two, `query` stopped
     // inlining and the given order lost 2-3%. Next to a plain loop over
     // `0..n` the run costs about 2% (210 against 204 ms at 1e6).
-    let mut run = [0usize; GATHER];
+    let mut run: [usize; GATHER];
     let mut points = [Point4::origin(); GATHER];
     for start in (0..n).step_by(GATHER) {
         let len = GATHER.min(n - start);
         let block = match &permutation {
             Some(permutation) => &permutation[start..start + len],
             None => {
-                for (k, i) in run.iter_mut().zip(start..) {
-                    *k = i;
-                }
+                run = std::array::from_fn(|k| start + k);
                 &run[..len]
             }
         };
-        for (pt, &i) in points.iter_mut().zip(block) {
+        let points = &mut points[..len];
+        azip!((pt in &mut *points, &i in block) {
             *pt = Point4::new(coords.x[i], coords.y[i], coords.z[i], coords.depth[i]);
-        }
-        for (&pt, &i) in points.iter().zip(block) {
+        });
+        // Rows scatter by `block`, so `out` is indexed rather than zipped.
+        // A miss leaves its row as it is, as `query_many` promises Python.
+        azip!((&pt in &*points, &i in block) {
             if let Some(q) = tree.query(pt, None, lo, hi) {
-                let mut row = out.row_mut(i);
-                row[0] = q.rho;
-                row[1] = q.vp;
-                row[2] = q.vs;
-                row[3] = q.qp;
-                row[4] = q.qs;
-                row[5] = q.alpha;
+                out.row_mut(i).assign(&aview1(&[q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha]));
             }
-        }
+        });
     }
 }
 
@@ -108,18 +103,15 @@ pub fn query_into<Q: Query>(
 /// the caller's order and the result is deterministic. Points with a
 /// non-finite coordinate go last, in the caller's order.
 ///
-/// `points` is called three times, for the count, the bounding box and the
-/// codes, and must give the same points each time.
-fn morton_order<I>(points: impl Fn() -> I) -> Vec<usize>
-where
-    I: ExactSizeIterator<Item = [f64; 3]>,
-{
-    let (index_bits, axis_bits) = key_bits(points().len());
-    let quantiser = Quantiser::new(points(), axis_bits);
+/// `points` is walked three times, through clones, for the count, the
+/// bounding box and the codes, rather than collected.
+fn morton_order(points: impl ExactSizeIterator<Item = [f64; 3]> + Clone) -> Vec<usize> {
+    let (index_bits, axis_bits) = key_bits(points.len());
+    let quantiser = Quantiser::new(points.clone(), axis_bits);
     // Above every finite point's code.
     let not_finite = 1u64 << (3 * axis_bits);
 
-    let mut keys: Vec<u64> = points()
+    let mut keys: Vec<u64> = points
         .enumerate()
         .map(|(i, p)| {
             let code = quantiser.cell(p).map_or(not_finite, morton::encode);
@@ -328,7 +320,7 @@ mod tests {
         #[test]
         fn prop_morton_order_is_a_permutation(batch in batch(500)) {
             let coords = coordinates(&batch);
-            let order = morton_order(|| coords.keys());
+            let order = morton_order(coords.keys());
             prop_assert!(is_permutation(&order, batch.nrows()));
         }
 
@@ -338,7 +330,7 @@ mod tests {
         #[test]
         fn prop_morton_order_sorts_by_cell(batch in batch(500), bits in 1u32..=21) {
             let coords = coordinates(&batch);
-            let order = morton_order(|| coords.keys());
+            let order = morton_order(coords.keys());
             let axis_bits = key_bits(batch.nrows()).1;
             let fine = cell_keys(&coords, axis_bits);
             prop_assert!(order.windows(2).all(|w| fine(w[0]) < fine(w[1])));
@@ -349,15 +341,15 @@ mod tests {
 
     #[test]
     fn test_morton_order_of_tiny_batches() {
-        assert_eq!(morton_order(std::iter::empty), Vec::<usize>::new());
-        assert_eq!(morton_order(|| std::iter::once([f64::NAN; 3])), vec![0]);
+        assert_eq!(morton_order(std::iter::empty()), Vec::<usize>::new());
+        assert_eq!(morton_order(std::iter::once([f64::NAN; 3])), vec![0]);
         // All at one place: the caller's order.
         assert_eq!(
-            morton_order(|| [[1.0, 2.0, 3.0]; 5].into_iter()),
+            morton_order([[1.0, 2.0, 3.0]; 5].into_iter()),
             vec![0, 1, 2, 3, 4]
         );
         // Non-finite points go last, in order.
         let points = [[f64::NAN, 0.0, 0.0], [1.0; 3], [f64::INFINITY; 3], [0.0; 3]];
-        assert_eq!(morton_order(|| points.into_iter()), vec![3, 1, 0, 2]);
+        assert_eq!(morton_order(points.into_iter()), vec![3, 1, 0, 2]);
     }
 }

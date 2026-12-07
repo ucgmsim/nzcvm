@@ -8,6 +8,8 @@ pub const AXIS_BITS: u32 = 21;
 ///
 /// The "magic bits" method:
 /// <https://www.forceflow.be/2013/10/07/morton-encodingdecoding-through-bit-interleaving-implementations/>
+/// The masks are the page's, zero-padded to 16 hex digits and grouped in
+/// fours: `0x001f_0000_0000_ffff` is its `0x1f00000000ffff`.
 fn spread3(v: u64) -> u64 {
     let mut x = v & 0x1f_ffff;
     x = (x | x << 32) & 0x001f_0000_0000_ffff;
