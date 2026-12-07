@@ -19,7 +19,6 @@ from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.models.model import ModelTree
 from nzcvm.qualities import COMPONENTS, DIMS, Qualities, QualitiesSchema
-from nzcvm.query import ModelRange
 from nzcvm.velocity_model import VelocityModel
 
 shapes = hnp.array_shapes(min_dims=3, max_dims=3, max_side=6)
@@ -105,13 +104,12 @@ def test_make_qualities_rejects_missing_components_and_other_dims() -> None:
     shape=shapes,
     data=st.data(),
     block=st.sampled_from([1, 7, qualities.BLEND_BLOCK]),
-    dense=st.sampled_from([0.0, qualities.DENSE_MASK, 1.0]),
 )
 def test_blend_blends_each_masked_point_alone(
-    shape: tuple[int, ...], data: st.DataObject, block: int, dense: float
+    shape: tuple[int, ...], data: st.DataObject, block: int
 ) -> None:
-    """Whatever the blocks and the dense-mask threshold, a point under the
-    mask is ``blend_many`` of its two rows, and the rest keep *out*."""
+    """Whatever the blocks, a point under the mask is ``blend_many`` of its
+    two rows, and the rest keep *out*."""
     where = data.draw(hnp.arrays(bool, shape))
     lhs, rhs = _qualities(shape, 0), _qualities(shape, 1)
     blended = _nzcvm.blend_many(
@@ -121,7 +119,6 @@ def test_blend_blends_each_masked_point_alone(
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(qualities, "BLEND_BLOCK", block)
-        patch.setattr(qualities, "DENSE_MASK", dense)
         result = qualities.blend(lhs, rhs, out=rhs, where=where)
 
     assert result is rhs
@@ -170,16 +167,15 @@ def model_tree(synthetic_config: VelocityModelConfig) -> ModelTree:
     return ModelTree.load_models(sorted(Path(query.model_path).glob("*.zarr")))
 
 
-def test_query_many_on_one_grid_skips_aligning_to_the_same_result(
+def test_query_many_broadcasts_its_inputs(
     model_tree: ModelTree, synthetic_velocity_model: VelocityModel
 ) -> None:
+    """x and y on the columns alone query as they do on every level."""
     grid = synthetic_velocity_model.grids["grid"].isel(i=slice(16), j=slice(16))
     grid = grid.compute()
-    args = (grid.x, grid.y, grid.z, grid.depth)
+    x, y = (grid[name].isel({Coordinate.K: 0}, drop=True) for name in ("x", "y"))
 
-    result = model_tree.query_many(*args)
+    result = model_tree.query_many(grid.x, grid.y, grid.z, grid.depth)
 
     assert type(result) is Qualities
-    xr.testing.assert_identical(
-        result, model_tree._query_many_aligned(*args, ModelRange.ALL)
-    )
+    xr.testing.assert_identical(model_tree.query_many(x, y, grid.z, grid.depth), result)

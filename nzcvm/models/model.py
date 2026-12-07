@@ -28,7 +28,6 @@ from rich.console import Console, ConsoleOptions, RenderResult
 from rich.tree import Tree
 
 from nzcvm import nzcvm, registry  # ty: ignore[unresolved-import]
-from nzcvm.components import Component
 from nzcvm.models.mesh import (
     ModelType,
     TetrahedralMesh,
@@ -588,57 +587,35 @@ class ModelTree:
         # so broadcasting and aligning them wouldn't change anything. Skipping
         # both, and apply_ufunc, takes a 100-point query from 4.58 ms to
         # 292 µs, against 64 µs for the raw query.
-        coords = x.coords.variables if isinstance(x, xr.DataArray) else {}
+        layout = x.coords.variables if isinstance(x, xr.DataArray) else {}
         share_layout = all(
             isinstance(array, xr.DataArray)
             and array.dims == x.dims
             and array.shape == x.shape
-            and array.coords.variables.keys() == coords.keys()
-            and all(array.coords.variables[name] is coords[name] for name in coords)
+            and array.coords.variables.keys() == layout.keys()
+            and all(array.coords.variables[name] is layout[name] for name in layout)
             for array in (x, y, z, depth)
         )
+        coords = x.coords
         if not share_layout:
-            return self._query_many_aligned(x, y, z, depth, model_range)
+            x, y, z, depth = xr.broadcast(x, y, z, depth)
+            coords = xr.merge(
+                [array.coords.to_dataset() for array in (x, y, z, depth)]
+            ).coords
         values = self._query_many_raw(
             x.data, y.data, z.data, depth.data, model_range=model_range
         )
-        # Each component is a strided view of the (..., 6) result.
         components = {
             name: values[..., column] for column, name in enumerate(COMPONENTS)
         }
         # The Qualities dims are (i, j, k), so only grid-shaped queries (as
         # from the pipeline) can become Qualities.
         if x.dims == DIMS:
-            return make_qualities(components, x.coords)
+            return make_qualities(components, coords)
         return xr.Dataset(
             {name: (x.dims, array) for name, array in components.items()},
-            coords=x.coords,
+            coords=coords,
         )
-
-    def _query_many_aligned(
-        self,
-        x: xr.DataArray,
-        y: xr.DataArray,
-        z: xr.DataArray,
-        depth: xr.DataArray,
-        model_range: ModelRange,
-    ) -> Qualities | xr.Dataset:
-        """:meth:`query_many` on inputs that need broadcasting or aligning."""
-        x, y, z, depth = xr.broadcast(x, y, z, depth)
-        darr = xr.apply_ufunc(
-            self._query_many_raw,
-            x,
-            y,
-            z,
-            depth,
-            input_core_dims=[[], [], [], []],
-            output_core_dims=[["component"]],
-            kwargs={"model_range": model_range},
-        )
-        dset = darr.assign_coords(component=list(Component)).to_dataset(dim="component")
-        if dset.vs.dims == DIMS:
-            return make_qualities(dset.data_vars)
-        return dset
 
     def view(self) -> Tree:
         """Return a :class:`rich.tree.Tree` representation of the model tree."""

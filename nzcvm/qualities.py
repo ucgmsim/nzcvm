@@ -92,7 +92,6 @@ class QualitiesSchema(AsDataset):
 DIMS: tuple[str, str, str] = ("i", "j", "k")
 #: The names of the components of a :class:`Qualities`, in order.
 COMPONENTS: tuple[str, ...] = tuple(component.value for component in Component)
-_COMPONENT_SET = frozenset(COMPONENTS)
 
 
 def make_qualities(
@@ -135,7 +134,7 @@ def make_qualities(
         If the components aren't exactly the six components, or one isn't on
         :data:`DIMS`.
     """
-    if components.keys() != _COMPONENT_SET:
+    if components.keys() != set(COMPONENTS):
         raise ValueError(
             f"Qualities needs exactly the components {list(COMPONENTS)}; "
             f"got {sorted(components)}"
@@ -171,12 +170,6 @@ def template_like(arr: xr.DataArray) -> xr.Dataset:
 #: Points that :func:`blend` blends at once, which bounds its scratch memory
 #: to a few MB.  It takes whole rows along ``i``, so a block may be larger.
 BLEND_BLOCK = 1 << 16
-#: Fraction of a block's points above which :func:`blend` blends the whole
-#: block and writes it through the mask, rather than gathering the masked
-#: points to blend them alone.  On 1e5 points, gathering a 5% mask takes
-#: 1.0 ms against 3.5 ms to blend them all.  A half, between the two, is
-#: not tuned further.
-DENSE_MASK = 0.5
 
 
 def _component_arrays(dataset: xr.Dataset, writable: bool = False) -> list[np.ndarray]:
@@ -197,23 +190,6 @@ def _component_arrays(dataset: xr.Dataset, writable: bool = False) -> list[np.nd
             )
         arrays.append(np.asarray(array))
     return arrays
-
-
-def _stack(arrays: list[np.ndarray], where: np.ndarray | None = None) -> np.ndarray:
-    """Stack the components into the ``(n, 6)`` rows that ``blend_many`` takes.
-
-    The stack contains every point of the arrays, in C order, or with
-    *where* only the points where it's true.
-    """
-    if where is None:
-        stacked = np.empty((*arrays[0].shape, len(arrays)), dtype=np.float32)
-        for column, array in enumerate(arrays):
-            stacked[..., column] = array
-        return stacked.reshape(-1, len(arrays))
-    stacked = np.empty((np.count_nonzero(where), len(arrays)), dtype=np.float32)
-    for column, array in enumerate(arrays):
-        stacked[:, column] = array[where]
-    return stacked
 
 
 def blend(
@@ -251,11 +227,9 @@ def blend(
 
     Notes
     -----
-    The blend runs on blocks of about :data:`BLEND_BLOCK` points.  In each
-    block it blends only the points where *where* is true, unless more than
-    :data:`DENSE_MASK` of them are, when it blends them all and writes only
-    the masked ones.  Each point blends alone, so the choice doesn't change
-    the result.
+    The blend runs on blocks of about :data:`BLEND_BLOCK` points, which
+    bounds its scratch memory.  It skips a block with no point under
+    *where*.
     """
     # Straight on the arrays, in blocks, rather than through xr.concat and
     # apply_ufunc: 91 µs against 6.2 ms for 100 points, and 3.5 ms against
@@ -291,26 +265,16 @@ def blend(
         rhs_block = [array[block] for array in rhs_arrays]
         out_block = [array[block] for array in out_arrays]
         where_block = None if mask is None else mask[block]
-        size = out_block[0].size
-        count = size if where_block is None else np.count_nonzero(where_block)
-        if count == 0:
+        if where_block is not None and not where_block.any():
             continue
-        if where_block is None or count > DENSE_MASK * size:
-            blended = _nzcvm.blend_many(_stack(lhs_block), _stack(rhs_block))
-            blended = blended.reshape(*out_block[0].shape, len(out_block))
-            for column, array in enumerate(out_block):
-                # A view of the variable's memory, so this writes into it.
-                np.copyto(
-                    array,
-                    blended[..., column],
-                    where=True if where_block is None else where_block,
-                )
-        else:
-            blended = _nzcvm.blend_many(
-                _stack(lhs_block, where_block), _stack(rhs_block, where_block)
+        blended = _nzcvm.blend_many(
+            np.stack(lhs_block, axis=-1).reshape(-1, len(COMPONENTS)),
+            np.stack(rhs_block, axis=-1).reshape(-1, len(COMPONENTS)),
+        ).reshape(*out_block[0].shape, len(COMPONENTS))
+        for column, array in enumerate(out_block):
+            np.copyto(
+                array,
+                blended[..., column],
+                where=True if where_block is None else where_block,
             )
-            for column, array in enumerate(out_block):
-                # Boolean-mask assignment writes into the array, even a
-                # strided view.
-                array[where_block] = blended[:, column]
     return out
