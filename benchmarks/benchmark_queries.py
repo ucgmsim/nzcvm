@@ -322,8 +322,8 @@ def _blend(n: int, mask: str) -> Callable[[], Qualities]:
 def _schema(n: int, how: str) -> Callable[[], object]:
     dims = (Coordinate.I, Coordinate.J, Coordinate.K)
     arrays = {
-        component: xr.DataArray(np.ones(_columns(n), np.float32), dims=dims)
-        for component in Component
+        name: xr.DataArray(np.ones(_columns(n), np.float32), dims=dims)
+        for name in qualities.COMPONENTS
     }
     dataset = xr.Dataset(arrays)
     match how:

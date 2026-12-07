@@ -95,8 +95,7 @@ COMPONENTS: tuple[str, ...] = tuple(component.value for component in Component)
 
 
 def make_qualities(
-    components: Mapping[str, xr.DataArray | xr.Variable | np.ndarray]
-    | Mapping[Component, xr.DataArray | xr.Variable | np.ndarray],
+    components: Mapping[str, xr.DataArray | xr.Variable | np.ndarray],
     coords: xr.Coordinates | None = None,
 ) -> Qualities:
     """Build a :class:`Qualities` cheaply from its six components.
@@ -111,8 +110,7 @@ def make_qualities(
     Parameters
     ----------
     components :
-        One array for each :class:`~nzcvm.components.Component`, keyed by
-        the component or its name.
+        One array for each :class:`~nzcvm.components.Component`, by name.
         Each is a :class:`xarray.DataArray` or :class:`xarray.Variable` on
         :data:`DIMS`, in that order, or a 3-D :class:`numpy.ndarray` laid
         out on them.  All have the same shape and, as the schema expects,
@@ -144,9 +142,8 @@ def make_qualities(
     variables = {}
     coord_variables: dict[Hashable, xr.Variable] = {}
     indexes: dict[Hashable, xr.Index] = {}
-    for component in Component:
-        name = component.value
-        array = components[component]
+    for name in COMPONENTS:
+        array = components[name]
         if isinstance(array, xr.DataArray):
             if coords is None:
                 for coord_name, coord in array.coords.variables.items():
