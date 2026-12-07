@@ -2,6 +2,8 @@ use criterion::{
     AxisScale, BenchmarkId, Criterion, PlotConfiguration, criterion_group, criterion_main,
 };
 use nalgebra::{Point3, Point4};
+use ndarray::{Array1, Array2};
+use nzcvm::batch::{self, Coordinates};
 use nzcvm::mesh::MeshModel;
 use nzcvm::model::Interpolated;
 use nzcvm::model_tree::{ModelTree, TreeModel, Vertical};
@@ -119,6 +121,40 @@ fn bench_tree_queries(c: &mut Criterion) {
     group.finish();
 }
 
+/// `query_into` over 10^5 points scattered over a 96³ tomography (about
+/// 4.4M tetrahedra, too large for cache) with a 24³ basin, visited in the
+/// caller's order (`given`) and in Morton order (`sorted`). The tomography
+/// must be too large for cache for the order to matter: on an i7-9700 this
+/// case measured 111 ms given against 52 ms sorted.
+fn bench_batch_queries(c: &mut Criterion) {
+    let mut group = c.benchmark_group("Batch_Query");
+    group.sample_size(10);
+    let tree = ModelTree::new(vec![
+        tree_model(grid_mesh(24, 36.0), 0),
+        tree_model(grid_mesh(96, 0.0), 1),
+    ]);
+    // A Weyl sequence: deterministic, and consecutive points are far apart.
+    let n = 100_000;
+    let along =
+        |step: f64| Array1::from_shape_fn(n, |i| (0.5 + 94.0 * (i as f64 * step).fract()) as Real);
+    let (x, y, z) = (along(2f64.sqrt()), along(3f64.sqrt()), along(5f64.sqrt()));
+    let depth = Array1::<Real>::zeros(n);
+    let coords = Coordinates {
+        x: x.view(),
+        y: y.view(),
+        z: z.view(),
+        depth: depth.view(),
+    };
+    let mut out = Array2::<Real>::zeros((n, 6));
+    for (name, sort) in [("given", false), ("sorted", true)] {
+        group.bench_function(name, |b| {
+            b.iter(|| batch::query_into(&tree, out.view_mut(), black_box(&coords), 0, 255, sort))
+        });
+    }
+    black_box(&out);
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
@@ -126,6 +162,7 @@ criterion_group! {
     targets =
         bench_mesh_queries,
         bench_tree_queries,
+        bench_batch_queries,
 
 }
 
