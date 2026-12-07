@@ -286,20 +286,11 @@ impl Query for ModelTree {
 
     fn query_stats(&self, point: Point4<Real>) -> QueryStats {
         let now = Instant::now();
-        // NOTE: This method traverses the BVH *twice* — once for AABB/simplex
-        // counts and once for the blended quality — so `elapsed` reflects two
-        // full traversals (~2× a normal query).  Separating them would require
-        // a single combined iterator; the current split keeps the hot paths
-        // simpler and this diagnostic path is never on the critical path.
-        // The hits are counted on the full traversal: the blend stops at the
-        // saturating one, so counting its hits would depend on alphas.
         let mut iter = priority_ray_stats_iterator(&self.bvh_tree, &self.models, point, 0.0, 255.0);
-        let hit_count = iter.by_ref().count();
+        let hits: Vec<_> = iter.by_ref().collect();
+        let hit_count = hits.len();
         let outer_stats = iter.stats;
-        let quality = blend_accumulate(
-            None,
-            priority_ray_iterator(&self.bvh_tree, &self.models, point, 0.0, 255.0),
-        );
+        let quality = blend_accumulate(None, hits.into_iter());
         QueryStats {
             aabb_tests: outer_stats.aabb_tests,
             simplex_tests: outer_stats.simplex_tests,
@@ -630,11 +621,8 @@ mod tests {
         }
     }
 
-    /// Through the priority-ray iterator, a query that saturates in its
-    /// first model locates the point in no other model.
-    #[test]
-    fn test_saturated_hit_locates_no_further_model() {
-        let model = |priority, alpha| CountingModel {
+    fn counting_model(priority: u8, alpha: Real) -> CountingModel {
+        CountingModel {
             priority,
             quality: Quality {
                 rho: priority as Real,
@@ -646,24 +634,35 @@ mod tests {
             },
             locations: Cell::new(0),
             node_index: 0,
-        };
-        let locations = |models: &[CountingModel]| -> Vec<usize> {
-            models.iter().map(|m| m.locations.get()).collect()
-        };
+        }
+    }
 
+    fn locations(models: &[CountingModel]) -> Vec<usize> {
+        models.iter().map(|m| m.locations.get()).collect()
+    }
+
+    /// A blend that saturates locates the point in no lower-priority model.
+    #[test]
+    fn test_saturated_hit_locates_no_further_model() {
         // Translucent, then opaque, then two models the blend never reaches.
-        let mut models = vec![model(3, 1.0), model(0, 0.5), model(2, 1.0), model(1, 1.0)];
+        let mut models = vec![
+            counting_model(3, 1.0),
+            counting_model(0, 0.5),
+            counting_model(2, 1.0),
+            counting_model(1, 1.0),
+        ];
         let bvh = Bvh::build(&mut models);
         let q =
             blend_accumulate(None, priority_ray_iterator(&bvh, &models, PT, 0.0, 255.0)).unwrap();
         assert_eq!(q.alpha, 1.0);
-        // Priorities 0 and 1 are located; 2 and 3 are not.
         assert_eq!(locations(&models), vec![0, 1, 0, 1]);
+    }
 
-        // An opaque starting quality locates the point in no model at all.
-        for m in &models {
-            m.locations.set(0);
-        }
+    /// An opaque starting quality locates the point in no model at all.
+    #[test]
+    fn test_opaque_start_locates_no_model() {
+        let mut models = vec![counting_model(0, 0.5), counting_model(1, 1.0)];
+        let bvh = Bvh::build(&mut models);
         let existing = Some(Quality {
             alpha: 1.0,
             ..models[0].quality
@@ -675,7 +674,7 @@ mod tests {
             ),
             existing
         );
-        assert_eq!(locations(&models), vec![0; 4]);
+        assert_eq!(locations(&models), vec![0; 2]);
     }
 
     /// Each model reads the vertical coordinate its mesh uses: an elevation

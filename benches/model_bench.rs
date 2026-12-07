@@ -30,22 +30,7 @@ fn bench_mesh_queries(c: &mut Criterion) {
     for size in [160].iter() {
         let n = *size;
         let total_vertices = n * n * n;
-        let vertices = (0..total_vertices)
-            .map(|idx| {
-                let i = idx / (n * n);
-                let j = (idx / n) % n;
-                let k = idx % n;
-                Point3::new(i as Real, j as Real, k as Real)
-            })
-            .collect();
-
-        let mesh = MeshModel::curvilinear_mesh(
-            vertices,
-            vec![mock_quality(); total_vertices],
-            (n, n, n),
-            |i, j, k| k + j * n + i * n * n,
-        )
-        .unwrap_or_else(|_| panic!("mesh construction failed"));
+        let mesh = grid_mesh(n, 0.0);
 
         // Each query point gets its own benchmark case.  Summing them inside a
         // single `b.iter` averaged the three together, which is the opposite of
@@ -81,7 +66,7 @@ fn bench_mesh_queries(c: &mut Criterion) {
 }
 
 /// A regular `n`³ grid mesh with unit spacing, offset by `origin`.
-fn grid_mesh(n: usize, origin: Real, alpha: Real) -> MeshModel<Interpolated> {
+fn grid_mesh(n: usize, origin: Real) -> MeshModel<Interpolated> {
     let vertices = (0..n * n * n)
         .map(|idx| {
             let (i, j, k) = (idx / (n * n), (idx / n) % n, idx % n);
@@ -90,13 +75,7 @@ fn grid_mesh(n: usize, origin: Real, alpha: Real) -> MeshModel<Interpolated> {
         .collect();
     MeshModel::curvilinear_mesh(
         vertices,
-        vec![
-            Quality {
-                alpha,
-                ..mock_quality()
-            };
-            n * n * n
-        ],
+        vec![mock_quality(); n * n * n],
         (n, n, n),
         |i, j, k| k + j * n + i * n * n,
     )
@@ -125,8 +104,8 @@ fn bench_tree_queries(c: &mut Criterion) {
     let mut group = c.benchmark_group("Tree_Point_Query");
     // The basin spans [10, 29]³ inside the tomography's [0, 47]³.
     let tree = ModelTree::new(vec![
-        tree_model(grid_mesh(20, 10.0, 1.0), 0),
-        tree_model(grid_mesh(48, 0.0, 1.0), 1),
+        tree_model(grid_mesh(20, 10.0), 0),
+        tree_model(grid_mesh(48, 0.0), 1),
     ]);
     let queries = [
         ("opaque_overlap", Point4::new(20.3, 20.6, 20.2, 0.0)),
