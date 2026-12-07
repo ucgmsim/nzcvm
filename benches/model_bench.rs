@@ -11,6 +11,8 @@ use nzcvm::quality::Quality;
 use nzcvm::query::Query;
 use nzcvm::real::Real;
 use pprof::criterion::{Output, PProfProfiler};
+use proptest::prelude::RngExt;
+use proptest::test_runner::{RngAlgorithm, TestRng};
 use std::hint::black_box;
 
 fn mock_quality() -> Quality {
@@ -167,13 +169,9 @@ fn bench_column_queries(c: &mut Criterion) {
     let column: Vec<_> = (0..400)
         .map(|k| Point4::new(20.3, 20.6, 1.05 + 0.1 * k as Real, 0.0))
         .collect();
-    let mut state = 1u64;
-    let mut coordinate = || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        0.5 + (state >> 40) as Real / (1u64 << 24) as Real * 46.0
-    };
+    // Seeded, so every run benchmarks the same points.
+    let mut rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+    let mut coordinate = || rng.random_range(0.5..46.5);
     let scattered: Vec<_> = (0..400)
         .map(|_| Point4::new(coordinate(), coordinate(), coordinate(), 0.0))
         .collect();
