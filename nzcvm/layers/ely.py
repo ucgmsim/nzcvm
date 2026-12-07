@@ -60,54 +60,23 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             logger.debug("Chunk outside taper, skipping Ely taper calculation.")
             return result
 
-        # Points outside the taper keep the next layer's result. The taper's
-        # own queries run only on the columns and levels that reach into it,
-        # which on a points grid are the points inside it.
         subset = ColumnSubset.from_mask(is_in_taper)
-        # With the tomography alone the result is the background to taper.
-        tomography = (
-            subset.select(result) if model_range == ModelRange.TOMOGRAPHY else None
-        )
-        tapered, is_tapered = self._taper(subset.select(grid), subset.mask, tomography)
-        subset.scatter(tapered, result, where=is_tapered)
-        return result
+        columns = subset.select(grid)
+        is_in_taper = subset.select(is_in_taper)
 
-    def _taper(
-        self, grid: Grid, is_in_taper: np.ndarray, tomography: Qualities | None
-    ) -> tuple[Qualities, np.ndarray]:
-        """Taper *grid*, the part of a chunk that reaches into the taper.
-
-        Parameters
-        ----------
-        grid :
-            Columns of the chunk, from the top down.
-        is_in_taper :
-            Points of *grid* inside the taper's depth and onshore.
-        tomography :
-            The tomography on *grid*, to taper alone, or ``None`` to query
-            it and composite the basins over the tapered tomography.
-
-        Returns
-        -------
-        Qualities
-            The tapered qualities on *grid*, valid where the mask is true.
-        numpy.ndarray
-            *is_in_taper* less the points without a Vs30 value.
-        """
-        depth_t = self.config.depth_t
         # Basins composite over the tapered tomography, so a column under a
         # basin keeps the basin's own qualities and gets the taper only in
         # the tomography beneath it.
         basins = (
             None
-            if tomography is not None
-            else self.next_layer(grid, model_range=ModelRange.BASINS)
+            if model_range == ModelRange.TOMOGRAPHY
+            else self.next_layer(columns, model_range=ModelRange.BASINS)
         )
 
-        safe_depth = grid.depth.clip(max=depth_t)
+        safe_depth = columns.depth.clip(max=depth_t)
 
-        x_top = grid.x.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
-        y_top = grid.y.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
+        x_top = columns.x.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
+        y_top = columns.y.isel({Coordinate.K: 0}).drop_vars(Coordinate.K.value)
 
         vs30 = xr.apply_ufunc(
             self.interpolator.transform,
@@ -117,17 +86,18 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             output_core_dims=[[]],
             output_dtypes=[np.float32],
         )
-        non_nan_vs30 = ~np.isnan(vs30.values)
-        is_in_taper = non_nan_vs30[..., np.newaxis] & is_in_taper
+        non_nan_vs30 = ~np.isnan(vs30)
+        is_in_taper = non_nan_vs30 & is_in_taper
 
         # Select a z-layer of the block.
         # The array [0] as the selection is important because it preserves the k
         # axis for downstream layers.
-        reference_rock_layer = grid_like_at_depth(grid, depth_t)
+        reference_rock_layer = grid_like_at_depth(columns, depth_t)
 
         # Calculate bounding taper qualities using *only* the tomography.
         # Squeezing drops the phony K dimension kept around to calculate the
-        # qualities at the reference layer.
+        # qualities at the reference layer. Only K: a subset of one column
+        # has i and j of length one too.
         logger.debug("Calculating taper qualities")
         taper_qualities = self.next_layer(
             reference_rock_layer, model_range=ModelRange.TOMOGRAPHY
@@ -141,15 +111,19 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             depth_t=depth_t,
         )
 
-        # The tomography becomes the out buffer.
+        # The tomography on the subset becomes the out buffer. With the
+        # tomography range the chunk's result already is the tomography.
         background = (
-            tomography
-            if tomography is not None
-            else self.next_layer(grid, model_range=ModelRange.TOMOGRAPHY)
+            subset.select(result)
+            if model_range == ModelRange.TOMOGRAPHY
+            else self.next_layer(columns, model_range=ModelRange.TOMOGRAPHY)
         )
 
-        qualities.blend(ely_qualities, background, out=background, where=is_in_taper)
+        qualities.blend(
+            ely_qualities, background, out=background, where=is_in_taper.values
+        )
         if basins is not None:
             qualities.blend(basins, background, out=background)
 
-        return background, is_in_taper
+        subset.write(background, result, where=is_in_taper)
+        return result

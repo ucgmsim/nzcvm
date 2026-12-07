@@ -683,6 +683,41 @@ def test_offshore_veto_holds_below_the_basin_bottom(depth0: float) -> None:
     assert np.all(np.isclose(vs[1], OFFSHORE_VS))
 
 
+@given(
+    columns=st.lists(
+        st.tuples(
+            st.sampled_from([-1.0, 1.0]),  # x: under the basin or not
+            st.sampled_from([-100.0, 0.0, 5000.0]),  # coastline distance
+        ),
+        min_size=1,
+        max_size=4,
+    ),
+    nz=st.integers(1, 4),
+    data=st.data(),
+)
+def test_offshore_column_result_does_not_depend_on_the_chunk(
+    columns: list[tuple[float, float]], nz: int, data: st.DataObject
+) -> None:
+    """Each column of a chunk gets what it gets in a chunk of its own."""
+    x, coastline = (np.array(values, np.float32) for values in zip(*columns))
+    n = len(x)
+    grid = make_grid(nx=n, ny=1, nz=nz)
+    depth = data.draw(
+        hnp.arrays(np.float32, (n, 1, nz), elements=st.floats(0.0, 1500.0, width=32))
+    )
+    grid["depth"] = grid.depth.copy(data=depth)
+    grid["x"] = grid.x.copy(data=np.broadcast_to(x[:, None, None], depth.shape).copy())
+    grid[Coordinate.COASTLINE] = ((Coordinate.I, Coordinate.J), coastline[:, None])
+    layer = OffshoreBasinLayer(_offshore_config(), GEOM, _OutcroppingBasinLayer(GEOM))
+
+    result = layer(grid)
+
+    for i in range(n):
+        alone = layer(grid.isel(i=[i]))
+        for name in alone.data_vars:
+            np.testing.assert_array_equal(alone[name], result[name].isel(i=[i]))
+
+
 def _velocity_layer(bottom_depth: float, vs: float) -> VelocityModel1D:
     return VelocityModel1D(
         bottom_depth=bottom_depth,

@@ -15,6 +15,9 @@ from typing import Literal
 import numpy as np
 import pytest
 import xarray as xr
+from hypothesis import given
+from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
 
 from nzcvm.config.layers.core import LayerConfig
 from nzcvm.config.layers.ely import ElyLayerConfig
@@ -106,29 +109,25 @@ class _StubConfig(LayerConfig):
 
 
 class _Stub(Layer[_StubConfig]):
-    """Constant tomography, with a basin in the columns ``i`` in *basin_columns*.
+    """Constant tomography, with a basin under ``x < 0``.
 
-    The basin fills each of those columns down to *basin_bottom*, exclusive.
-    Records the model range of every call in :attr:`calls`.
+    The basin fills those columns down to *basin_bottom*, exclusive. It
+    keys on ``x``, as a model does, since the layer may pass on only some
+    of a chunk's columns. Records the model range and size of every call
+    in :attr:`calls`.
     """
 
-    def __init__(
-        self, basin_columns: tuple[int, ...] = (), basin_bottom: float = np.inf
-    ) -> None:
+    def __init__(self, basin_bottom: float = np.inf) -> None:
         super().__init__(_StubConfig(), None, None)  # ty: ignore[invalid-argument-type]
-        self.basin_columns = basin_columns
         self.basin_bottom = basin_bottom
-        self.calls: list[ModelRange] = []
+        self.calls: list[tuple[ModelRange, int]] = []
 
     def __call__(
         self, grid: Grid, model_range: ModelRange = ModelRange.ALL
     ) -> Qualities:
-        self.calls.append(model_range)
+        self.calls.append((model_range, grid.depth.size))
         like = xr.zeros_like(grid.z, dtype=np.float32)
-        column = like.copy(data=np.zeros(like.shape, dtype=bool))
-        for i in self.basin_columns:
-            column[{Coordinate.I.value: i}] = True
-        basin = column & (grid.depth < self.basin_bottom)
+        basin = (grid.x < 0) & (grid.depth < self.basin_bottom)
         values: dict[str, xr.DataArray] = {}
         for name, tomo, bas in zip(NAMES, TOMOGRAPHY, BASIN, strict=True):
             if model_range == ModelRange.TOMOGRAPHY:
@@ -144,8 +143,8 @@ class _Stub(Layer[_StubConfig]):
         return QualitiesSchema.new(**values, alpha=alpha)
 
 
-@pytest.fixture()
-def vs30_path(tmp_path: Path) -> Path:
+@pytest.fixture(scope="module")
+def vs30_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A constant Vs30 surface over -1000 <= x, y <= 1000 (identity frame)."""
     nodes = np.array([-1000.0, 0.0, 1000.0])
     surface = xr.Dataset(
@@ -153,7 +152,7 @@ def vs30_path(tmp_path: Path) -> Path:
         coords={"x": nodes, "y": nodes},
         attrs={"frame": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]},
     )
-    path = tmp_path / "vs30.zarr"
+    path = tmp_path_factory.mktemp("vs30") / "vs30.zarr"
     surface.to_zarr(path, mode="w")
     return path
 
@@ -163,11 +162,16 @@ def _grid(
     x: list[float] | None = None,
     z: np.ndarray = Z,
 ) -> Grid:
-    """Columns along ``i`` at depths *z*, with per-column coastline and x."""
+    """Columns along ``i`` at depths *z*, with per-column coastline and x.
+
+    *z* is the depths of every column, or of each column along its first
+    axis.
+    """
     n = len(coastline)
-    grid = make_grid(nx=n, ny=1, nz=len(z))
-    shape = (n, 1, len(z))
-    depth = np.broadcast_to(z.astype(np.float32), shape).copy()
+    nz = z.shape[-1]
+    grid = make_grid(nx=n, ny=1, nz=nz)
+    shape = (n, 1, nz)
+    depth = np.broadcast_to(z.reshape(-1, 1, nz).astype(np.float32), shape).copy()
     grid["depth"] = grid.depth.copy(data=depth)
     grid["z"] = grid.z.copy(data=-depth)
     xs = np.zeros(n) if x is None else np.asarray(x)
@@ -178,7 +182,7 @@ def _grid(
         (Coordinate.I, Coordinate.J),
         np.asarray(coastline, dtype=np.float32).reshape(n, 1),
     )
-    return grid.assign_coords(k=np.arange(len(z)))
+    return grid.assign_coords(k=np.arange(nz))
 
 
 def _layer(vs30_path: Path, stub: _Stub) -> ElyLayer:
@@ -222,7 +226,7 @@ def test_layer_skips_chunk_below_depth_t(vs30_path: Path) -> None:
     stub = _Stub()
     grid = _grid(coastline=[0.0], z=np.array([DEPTH_T, 450.0]))
     result = _layer(vs30_path, stub)(grid)
-    assert stub.calls == [ModelRange.ALL]
+    assert stub.calls == [(ModelRange.ALL, 2)]
     for name, value in zip(NAMES, TOMOGRAPHY, strict=True):
         np.testing.assert_allclose(_column(result, 0, name), value, rtol=1e-6)
 
@@ -230,21 +234,22 @@ def test_layer_skips_chunk_below_depth_t(vs30_path: Path) -> None:
 def test_layer_skips_offshore_chunk(vs30_path: Path) -> None:
     stub = _Stub()
     result = _layer(vs30_path, stub)(_grid(coastline=[5000.0]))
-    assert stub.calls == [ModelRange.ALL]
+    assert stub.calls == [(ModelRange.ALL, len(Z))]
     np.testing.assert_allclose(_column(result, 0, "vs"), VS_T, rtol=1e-6)
 
 
 def test_layer_basins_range_bypasses_taper(vs30_path: Path) -> None:
-    stub = _Stub(basin_columns=(0,))
-    result = _layer(vs30_path, stub)(_grid(coastline=[0.0]), ModelRange.BASINS)
-    assert stub.calls == [ModelRange.BASINS]
+    stub = _Stub()
+    grid = _grid(coastline=[0.0], x=[-1.0])
+    result = _layer(vs30_path, stub)(grid, ModelRange.BASINS)
+    assert stub.calls == [(ModelRange.BASINS, len(Z))]
     np.testing.assert_allclose(_column(result, 0, "vs"), BASIN[2], rtol=1e-6)
     np.testing.assert_allclose(_column(result, 0, "alpha"), 1.0)
 
 
 def test_layer_keeps_basin_filling_the_taper(vs30_path: Path) -> None:
-    stub = _Stub(basin_columns=(0, 1))
-    result = _layer(vs30_path, stub)(_grid(coastline=[0.0, 0.0]))
+    grid = _grid(coastline=[0.0, 0.0], x=[-1.0, -1.0])
+    result = _layer(vs30_path, _Stub())(grid)
     for i in range(2):
         for name, value in zip(NAMES, BASIN, strict=True):
             np.testing.assert_allclose(_column(result, i, name), value, rtol=1e-6)
@@ -253,8 +258,8 @@ def test_layer_keeps_basin_filling_the_taper(vs30_path: Path) -> None:
 def test_layer_tapers_tomography_under_basin(vs30_path: Path) -> None:
     # The basin covers the top two nodes of every column in the chunk; the
     # taper still applies to the tomography beneath it, above depth_t.
-    stub = _Stub(basin_columns=(0,), basin_bottom=100.0)
-    result = _layer(vs30_path, stub)(_grid(coastline=[0.0]))
+    stub = _Stub(basin_bottom=100.0)
+    result = _layer(vs30_path, stub)(_grid(coastline=[0.0], x=[-1.0]))
     for name, value in zip(NAMES, BASIN, strict=True):
         np.testing.assert_allclose(_column(result, 0, name)[:2], value, rtol=1e-6)
     expected = _profile(Z[2:3])
@@ -267,7 +272,8 @@ def test_layer_tapers_tomography_under_basin(vs30_path: Path) -> None:
 
 
 def test_layer_blends_basins_and_tapers_the_rest(vs30_path: Path) -> None:
-    result = _layer(vs30_path, _Stub(basin_columns=(0,)))(_grid(coastline=[0.0, 0.0]))
+    grid = _grid(coastline=[0.0, 0.0], x=[-1.0, 0.0])
+    result = _layer(vs30_path, _Stub())(grid)
     # The basin column keeps the basin, unaffected by the taper.
     for name, value in zip(NAMES, BASIN, strict=True):
         np.testing.assert_allclose(_column(result, 0, name), value, rtol=1e-6)
@@ -278,3 +284,57 @@ def test_layer_blends_basins_and_tapers_the_rest(vs30_path: Path) -> None:
             _column(result, 1, name)[:3], expected[name].values, rtol=1e-5
         )
     np.testing.assert_allclose(_column(result, 1, "vs")[3:], VS_T, rtol=1e-6)
+
+
+def test_layer_queries_only_the_columns_in_the_taper(vs30_path: Path) -> None:
+    """One shallow onshore column among deep ones takes the taper's queries,
+    down to its deepest level inside the taper."""
+    z = np.stack([Z, Z + 1000.0, Z + 1000.0, Z + 1000.0])
+    stub = _Stub()
+    _layer(vs30_path, stub)(_grid(coastline=[0.0] * 4, z=z))
+    assert sorted(stub.calls, key=str) == sorted(
+        [
+            (ModelRange.ALL, z.size),
+            (ModelRange.BASINS, 3),
+            # The reference rock at depth_t, then the background.
+            (ModelRange.TOMOGRAPHY, 1),
+            (ModelRange.TOMOGRAPHY, 3),
+        ],
+        key=str,
+    )
+
+
+@given(
+    columns=st.lists(
+        st.tuples(
+            st.sampled_from([-1.0, 0.0, X_OUTSIDE]),  # x: basin, rock, no Vs30
+            st.sampled_from([-100.0, 0.0, 5000.0]),  # coastline distance
+        ),
+        min_size=1,
+        max_size=4,
+    ),
+    nz=st.integers(1, 4),
+    data=st.data(),
+    basin_bottom=st.sampled_from([np.inf, 100.0]),
+    model_range=st.sampled_from([ModelRange.ALL, ModelRange.TOMOGRAPHY]),
+)
+def test_column_result_does_not_depend_on_the_chunk(
+    vs30_path: Path,
+    columns: list[tuple[float, float]],
+    nz: int,
+    data: st.DataObject,
+    basin_bottom: float,
+    model_range: ModelRange,
+) -> None:
+    """Each column of a chunk gets what it gets in a chunk of its own."""
+    x, coastline = map(list, zip(*columns, strict=True))
+    depths = hnp.arrays(np.float64, (len(x), nz), elements=st.floats(0.0, 500.0))
+    grid = _grid(coastline=coastline, x=x, z=data.draw(depths))
+    layer = _layer(vs30_path, _Stub(basin_bottom))
+
+    result = layer(grid, model_range)
+
+    for i in range(len(x)):
+        alone = layer(grid.isel(i=[i]), model_range)
+        for name in alone.data_vars:
+            np.testing.assert_array_equal(alone[name], result[name].isel(i=[i]))
