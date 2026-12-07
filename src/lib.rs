@@ -18,7 +18,7 @@ use pyo3::prelude::*;
 
 #[pymodule]
 mod nzcvm {
-    use crate::batch::{self, Coordinates, Order};
+    use crate::batch::{self, Coordinates};
     use crate::coastline::{Coastline, Segment};
     use crate::grid::StructuredGrid;
     use crate::mesh::MeshModel;
@@ -88,7 +88,7 @@ mod nzcvm {
     pub struct QueryParams {
         pub priority_lo: u8,
         pub priority_hi: u8,
-        pub order: Order,
+        pub sort: bool,
     }
 
     #[pymethods]
@@ -102,21 +102,16 @@ mod nzcvm {
         ///     ``[priority_lo, priority_hi]`` are queried.  Pass ``0, 255`` to
         ///     query all models.
         /// sort :
-        ///     Whether to visit the points in a spatially coherent (Morton)
-        ///     order rather than the given one. ``None`` sorts large batches
-        ///     whose consecutive points lie far apart. The results are the
-        ///     same either way; only the speed differs.
+        ///     Whether to visit the points in Morton order rather than the
+        ///     given one. The results are the same either way; only the speed
+        ///     differs.
         #[new]
-        #[pyo3(signature = (priority_lo, priority_hi, sort=None))]
-        pub fn new(priority_lo: u8, priority_hi: u8, sort: Option<bool>) -> Self {
+        #[pyo3(signature = (priority_lo, priority_hi, sort=false))]
+        pub fn new(priority_lo: u8, priority_hi: u8, sort: bool) -> Self {
             QueryParams {
                 priority_lo,
                 priority_hi,
-                order: match sort {
-                    None => Order::Auto,
-                    Some(true) => Order::Spatial,
-                    Some(false) => Order::Given,
-                },
+                sort,
             }
         }
     }
@@ -606,7 +601,7 @@ mod nzcvm {
                     &coords,
                     params.priority_lo,
                     params.priority_hi,
-                    params.order,
+                    params.sort,
                 );
             });
             Ok(())

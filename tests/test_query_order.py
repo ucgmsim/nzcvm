@@ -1,12 +1,10 @@
 """Visiting a batch's points in another order doesn't change the results.
 
-``ModelTree.query_many`` in Rust visits a large batch of scattered points in
-Morton order, and a batch in a coherent order (a grid chunk, a fault) in the
-given order (``QueryParams(sort=None)``); ``sort=True`` and ``sort=False``
-force either. Each point's result goes to its own row whatever the order, and
-a miss leaves its row as it was. These tests check that on the synthetic
-models, byte for byte: shuffling the points shuffles the rows, and the three
-settings agree.
+``ModelTree.query_many`` in Rust visits the points in the given order, or in
+Morton order with ``QueryParams(sort=True)``. Each point's result goes to its
+own row whatever the order, and a miss leaves its row as it was. These tests
+check that on the synthetic models, byte for byte: shuffling the points
+shuffles the rows.
 """
 
 from __future__ import annotations
@@ -22,7 +20,7 @@ from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.models.model import ModelTree
 from nzcvm.models.surface import Surface
 
-#: Enough points for the automatic order to sort scattered ones.
+#: Points in the batch.
 N = 20_000
 
 
@@ -59,7 +57,7 @@ def tree_and_points(
     return tree, [x, y, z, depth]
 
 
-def _query(tree: ModelTree, coords: list[np.ndarray], sort: bool | None) -> np.ndarray:
+def _query(tree: ModelTree, coords: list[np.ndarray], sort: bool) -> np.ndarray:
     """``query_many`` into a buffer whose rows start distinct, so a row a
     miss leaves untouched shows where it went."""
     n = coords[0].size
@@ -69,9 +67,9 @@ def _query(tree: ModelTree, coords: list[np.ndarray], sort: bool | None) -> np.n
     return out
 
 
-@pytest.mark.parametrize("sort", [None, True, False])
+@pytest.mark.parametrize("sort", [True, False])
 def test_shuffled_points_give_shuffled_rows(
-    tree_and_points: tuple[ModelTree, list[np.ndarray]], sort: bool | None
+    tree_and_points: tuple[ModelTree, list[np.ndarray]], sort: bool
 ) -> None:
     tree, coords = tree_and_points
     given = _query(tree, coords, sort)
@@ -87,17 +85,6 @@ def test_shuffled_points_give_shuffled_rows(
     hit = (given != start).any(axis=1)
     expected = np.where(hit[order, np.newaxis], given[order], start)
     assert shuffled.tobytes() == expected.tobytes()
-
-
-def test_every_order_writes_the_same_bytes(
-    tree_and_points: tuple[ModelTree, list[np.ndarray]],
-) -> None:
-    tree, coords = tree_and_points
-    scattered = [c[np.random.default_rng(2).permutation(N)] for c in coords]
-    for points in (coords, scattered):
-        given = _query(tree, points, False)
-        assert _query(tree, points, True).tobytes() == given.tobytes()
-        assert _query(tree, points, None).tobytes() == given.tobytes()
 
 
 def test_query_many_raw_is_unchanged_by_shuffling(

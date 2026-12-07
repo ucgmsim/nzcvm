@@ -78,8 +78,6 @@ NZTM = Projection(crs=CRS.from_epsg(2193))
 SMALL = 100
 #: Points in a large call, which shows the cost per point.
 LARGE = 100_000
-#: Points in the largest call, whose arrays outgrow the cache.
-HUGE = 1_000_000
 #: Depth range of the mixed-depth points, in metres below the ground. About
 #: 5% lie inside the Ely taper (450 m) and 36% above the bottom of the
 #: offshore model (3600 m).
@@ -419,8 +417,6 @@ def _query_points(kind: str) -> Points:
             return _random_points(SMALL, MIXED_DEPTHS, seed=3)
         case "scattered":
             return _random_points(LARGE, MIXED_DEPTHS, seed=3)
-        case "scattered_large":
-            return _random_points(HUGE, MIXED_DEPTHS, seed=3)
         case "fault_ordered":
             return _points("fault")
         case "fault_shuffled":
@@ -459,9 +455,7 @@ def _query_many(kind: str, raw: bool) -> Callable[[], object]:
 #: varying first, and shuffled. The scattered points over the whole domain
 #: are the unordered extreme. Points in the basins' sediment, beside points
 #: outside every basin at the same depths, show the cost of overlapping
-#: models. A million scattered points show the cost of visiting a batch in
-#: Morton order, which the synthetic models are too small to repay: they fit
-#: in cache whatever the order.
+#: models.
 RAW_QUERIES = (
     ("fault_ordered", "1e5", LARGE),
     ("fault_shuffled", "1e5", LARGE),
@@ -469,7 +463,6 @@ RAW_QUERIES = (
     ("chunk_shuffled", "45k", CHUNK * CHUNK * LEVELS),
     ("in_basins", "1e5", LARGE),
     ("outside_basins", "1e5", LARGE),
-    ("scattered_large", "1e6", HUGE),
 )
 
 

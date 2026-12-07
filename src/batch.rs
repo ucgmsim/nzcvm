@@ -1,4 +1,4 @@
-//! Querying a batch of points, in a spatially coherent order when that helps.
+//! Querying a batch of points, in the caller's order or in Morton order.
 //!
 //! Each point's query is independent of the others, so the order the points
 //! are visited in can't change a result. It changes the cost: a query
@@ -6,8 +6,8 @@
 //! that land near each other find those nodes, and the model's simplices,
 //! still in cache. Grid chunks (k fastest) and faults (along strike) arrive
 //! in such an order already. Scattered points, such as a list of sites, do
-//! not, and [`query_into`] visits those in Morton (Z-order) order instead,
-//! writing each result to its own row.
+//! not, and [`query_into`] can visit those in Morton (Z-order) order
+//! instead, writing each result to its own row.
 
 use nalgebra::Point4;
 use ndarray::{ArrayView1, ArrayViewMut2};
@@ -15,41 +15,6 @@ use ndarray::{ArrayView1, ArrayViewMut2};
 use crate::morton;
 use crate::query::Query;
 use crate::real::Real;
-
-/// The order [`query_into`] visits a batch's points in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Order {
-    /// Morton order for a batch of at least [`MIN_SORTED`] points that
-    /// [`is_scattered`], the caller's order otherwise.
-    #[default]
-    Auto,
-    /// Always Morton order.
-    Spatial,
-    /// Always the caller's order.
-    Given,
-}
-
-/// The fewest points [`Order::Auto`] sorts. Below this the sort's fixed cost
-/// is a large share of the queries' and there is little cache to win.
-pub const MIN_SORTED: usize = 4096;
-
-/// Windows of consecutive points, spread over the batch, that
-/// [`is_scattered`] samples, and the steps in each. A window is a run of
-/// steps rather than steps at a regular stride, so a stride can't alias with
-/// a grid's period (always sampling the jump between columns, say).
-const WINDOWS: usize = 32;
-const WINDOW: usize = 32;
-
-/// How many times longer than the step Morton order would take the mean
-/// step between consecutive points must be for [`is_scattered`] to call a
-/// batch scattered.
-///
-/// Morton order steps about `extent / ∛n` between the `n` points of a batch
-/// filling a cube of side `extent`, and less in a flatter one. Points in
-/// random order step about a third of the extent or more; a grid chunk in
-/// k-fastest order about a level's spacing, with a jump at each column; a
-/// fault in strike order about a sample's spacing.
-pub const SCATTERED_FACTOR: f64 = 4.0;
 
 /// Points whose coordinates [`query_into`] reads ahead of their queries,
 /// when it visits them out of place.
@@ -72,14 +37,10 @@ impl Coordinates<'_> {
         self.x.is_empty()
     }
 
-    /// The coordinates the visiting order is computed from: `(x, y, z)`.
-    /// Elevation and depth differ by the smooth topography, so either would
-    /// order points alike; `z` is what the outer BVH prunes on.
-    fn key(&self, i: usize) -> [f64; 3] {
-        [self.x[i], self.y[i], self.z[i]].map(f64::from)
-    }
-
-    /// [`Self::key`] of every point, in order.
+    /// The coordinates of every point that the visiting order is computed
+    /// from: `(x, y, z)`. Elevation and depth differ by the smooth
+    /// topography, so either would order points alike; `z` is what the
+    /// outer BVH prunes on.
     fn keys(&self) -> impl ExactSizeIterator<Item = [f64; 3]> + '_ {
         let xyz = self.x.iter().zip(&self.y).zip(&self.z);
         xyz.map(|((&x, &y), &z)| [x, y, z].map(f64::from))
@@ -90,23 +51,27 @@ impl Coordinates<'_> {
 /// `[rho, vp, vs, qp, qs, alpha]` into the point's row of `out` and leaving
 /// the rows of misses as they are.
 ///
-/// The output is the same, bit for bit, whatever `order` is: it only decides
-/// the order the points are queried in.
+/// With `sort`, the points are queried in [`morton_order`], and otherwise in
+/// the caller's order. The output is the same, bit for bit, either way.
 pub fn query_into<Q: Query>(
     tree: &Q,
     mut out: ArrayViewMut2<Real>,
     coords: &Coordinates,
     lo: u8,
     hi: u8,
-    order: Order,
+    sort: bool,
 ) {
     let n = coords.len();
-    let permutation = visit_order(coords, order);
-    // Blocks of points: their indices, and their coordinates. Out of place,
-    // the coordinates of a block are read ahead of its queries: the reads
-    // are independent, so their cache misses overlap instead of each
-    // stalling the query that needs it. In place, the block is a run.
-    // (One loop for both orders keeps one call of `query`, which inlines.)
+    let permutation = sort.then(|| morton_order(|| coords.keys()));
+    // Blocks of points: their indices, and their coordinates. In Morton
+    // order the coordinates of a block are read ahead of its queries, so
+    // their cache misses overlap: on 1e6 scattered points of the synthetic
+    // root (`query_many`, sort=True, min of 3 interleaved runs), 237 ms
+    // against 287 ms for a loop reading each point as it queries it, and
+    // level at 1e5. In the given order the block is a run of indices, so
+    // both orders share one `query` call site; with two, `query` stopped
+    // inlining and the given order lost 2-3%. Next to a plain loop over
+    // `0..n` the run costs about 2% (210 against 204 ms at 1e6).
     let mut run = [0usize; GATHER];
     let mut points = [Point4::origin(); GATHER];
     for start in (0..n).step_by(GATHER) {
@@ -135,66 +100,6 @@ pub fn query_into<Q: Query>(
             }
         }
     }
-}
-
-/// The permutation [`query_into`] visits `coords` in, or `None` for the
-/// caller's order.
-pub fn visit_order(coords: &Coordinates, order: Order) -> Option<Vec<usize>> {
-    let n = coords.len();
-    let sort = match order {
-        Order::Given => false,
-        Order::Spatial => true,
-        Order::Auto => n >= MIN_SORTED && is_scattered(n, |i| coords.key(i)),
-    };
-    sort.then(|| morton_order(|| coords.keys()))
-}
-
-/// Whether consecutive points of the batch lie far apart: whether their mean
-/// step, measured on [`WINDOWS`] runs of [`WINDOW`] steps spread over the
-/// batch, exceeds [`SCATTERED_FACTOR`] times `extent / ∛n`, the step of
-/// Morton order, with `extent` that of the points sampled.
-///
-/// The step is the largest coordinate difference, and the extent the
-/// largest side of the sample's bounding box, so a thin batch (a grid chunk
-/// a few hundred metres deep and tens of kilometres wide) isn't called
-/// scattered for its steps in its thinnest direction. Steps with a
-/// non-finite coordinate are left out; with none left, or the points all at
-/// one place, the batch is not scattered.
-pub fn is_scattered(n: usize, point: impl Fn(usize) -> [f64; 3]) -> bool {
-    if n < 2 {
-        return false;
-    }
-    let steps = n - 1;
-    let (windows, window) = if steps <= WINDOWS * WINDOW {
-        (1, steps)
-    } else {
-        (WINDOWS, WINDOW)
-    };
-    let stride = steps / windows;
-    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let (mut total, mut counted) = (0.0, 0usize);
-    for w in 0..windows {
-        let start = w * stride;
-        let mut previous = point(start);
-        for i in start + 1..=start + window {
-            let current = point(i);
-            if current.iter().chain(&previous).all(|c| c.is_finite()) {
-                for d in 0..3 {
-                    min[d] = min[d].min(current[d]).min(previous[d]);
-                    max[d] = max[d].max(current[d]).max(previous[d]);
-                }
-                total += (0..3)
-                    .map(|d| (current[d] - previous[d]).abs())
-                    .fold(0.0, f64::max);
-                counted += 1;
-            }
-            previous = current;
-        }
-    }
-    let extent = (0..3).map(|d| max[d] - min[d]).fold(0.0, f64::max);
-    counted > 0
-        && extent > 0.0
-        && total / counted as f64 > SCATTERED_FACTOR * extent / (n as f64).cbrt()
 }
 
 /// The indices `0..n` in Morton order of the points' quantised coordinates.
@@ -402,10 +307,10 @@ mod tests {
 
     /// `out` after querying `batch` in `order`, as bits, from a buffer
     /// prefilled with a distinct pattern so untouched rows show.
-    fn query_bits(tree: &ModelTree, batch: &Batch, order: Order) -> Vec<u64> {
+    fn query_bits(tree: &ModelTree, batch: &Batch, sort: bool) -> Vec<u64> {
         let n = batch.len();
         let mut out = Array2::from_shape_fn((n, 6), |(i, c)| -((i * 6 + c) as Real) - 0.25);
-        query_into(tree, out.view_mut(), &batch.coordinates(), 0, 255, order);
+        query_into(tree, out.view_mut(), &batch.coordinates(), 0, 255, sort);
         // A no-op under `high_precision`, where `Real` is `f64`.
         #[allow(clippy::useless_conversion)]
         out.iter().map(|v| u64::from(v.to_bits())).collect()
@@ -423,20 +328,21 @@ mod tests {
     /// Morton code (`u64::MAX` for a non-finite point), and `i`.
     fn cell_keys(coords: &Coordinates, bits: u32) -> impl Fn(usize) -> (u64, usize) {
         let quantiser = Quantiser::new(coords.keys(), bits);
+        let points: Vec<_> = coords.keys().collect();
         move |i| {
-            let p = [coords.x[i], coords.y[i], coords.z[i]].map(f64::from);
-            (quantiser.cell(p).map_or(u64::MAX, morton::encode), i)
+            (
+                quantiser.cell(points[i]).map_or(u64::MAX, morton::encode),
+                i,
+            )
         }
     }
 
     proptest! {
-        /// Every order writes the same bits, to hits and misses alike.
+        /// Sorting writes the same bits, to hits and misses alike.
         #[test]
         fn prop_order_does_not_change_the_output(batch in batch(300)) {
             let tree = tree();
-            let given = query_bits(&tree, &batch, Order::Given);
-            prop_assert_eq!(&query_bits(&tree, &batch, Order::Spatial), &given);
-            prop_assert_eq!(&query_bits(&tree, &batch, Order::Auto), &given);
+            prop_assert_eq!(query_bits(&tree, &batch, true), query_bits(&tree, &batch, false));
         }
 
         #[test]
@@ -473,126 +379,5 @@ mod tests {
         // Non-finite points go last, in order.
         let points = [[f64::NAN, 0.0, 0.0], [1.0; 3], [f64::INFINITY; 3], [0.0; 3]];
         assert_eq!(morton_order(|| points.into_iter()), vec![3, 1, 0, 2]);
-    }
-
-    /// An `ni × nj × nk` grid of points `spacing` apart horizontally and
-    /// `vertical` apart vertically, k fastest.
-    fn grid_points(ni: usize, nj: usize, nk: usize, spacing: f64, vertical: f64) -> Vec<[f64; 3]> {
-        (0..ni * nj * nk)
-            .map(|idx| {
-                let (i, j, k) = (idx / (nj * nk), (idx / nk) % nj, idx % nk);
-                [i as f64 * spacing, j as f64 * spacing, k as f64 * vertical]
-            })
-            .collect()
-    }
-
-    /// A deterministic shuffle (Fisher–Yates on a SplitMix64 stream).
-    fn shuffled<T: Copy>(points: &[T]) -> Vec<T> {
-        let mut state = 0x2545_f491_4f6c_dd1d_u64;
-        let mut next = || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            z ^ (z >> 31)
-        };
-        let mut points = points.to_vec();
-        for i in (1..points.len()).rev() {
-            points.swap(i, (next() % (i as u64 + 1)) as usize);
-        }
-        points
-    }
-
-    fn scattered(points: &[[f64; 3]]) -> bool {
-        is_scattered(points.len(), |i| points[i])
-    }
-
-    #[test]
-    fn test_grid_chunks_in_grid_order_are_not_scattered() {
-        // As `nzcvm generate` passes a chunk: k fastest, 500 m columns, 200 m
-        // levels; shallow and deep, and 11 levels, which divides the
-        // sampling stride of the 64 × 64 × 11 chunk.
-        for (nk, vertical) in [(11, 200.0), (2, 200.0), (400, 100.0), (1, 0.0)] {
-            let grid = grid_points(64, 64, nk, 500.0, vertical);
-            assert!(!scattered(&grid), "nk = {nk}");
-            assert!(scattered(&shuffled(&grid)), "shuffled, nk = {nk}");
-        }
-        // i fastest.
-        let grid: Vec<_> = grid_points(64, 64, 11, 500.0, 200.0)
-            .into_iter()
-            .map(|[x, y, z]| [z, y, x])
-            .collect();
-        assert!(!scattered(&grid));
-    }
-
-    #[test]
-    fn test_faults_in_strike_order_are_not_scattered() {
-        // 200 rows down dip of 500 points along a curved strike.
-        let fault: Vec<[f64; 3]> = (0..200 * 500)
-            .map(|idx| {
-                let (row, t) = ((idx / 500) as f64, (idx % 500) as f64 / 500.0);
-                [
-                    40_000.0 * t + 30.0 * row,
-                    10_000.0 * t * t + 30.0 * row,
-                    60.0 * row,
-                ]
-            })
-            .collect();
-        assert!(!scattered(&fault));
-        assert!(scattered(&shuffled(&fault)));
-    }
-
-    #[test]
-    fn test_degenerate_batches_are_not_scattered() {
-        assert!(!scattered(&[]));
-        assert!(!scattered(&[[1.0, 2.0, 3.0]]));
-        assert!(!scattered(&vec![[1.0, 2.0, 3.0]; 10_000]));
-        assert!(!scattered(&vec![[f64::NAN; 3]; 10_000]));
-        // Non-finite points among scattered ones are left out of the mean.
-        let mut points = shuffled(&grid_points(20, 20, 20, 1.0, 1.0));
-        for p in points.iter_mut().step_by(3) {
-            *p = [f64::INFINITY, 0.0, 0.0];
-        }
-        assert!(scattered(&points));
-    }
-
-    /// The automatic order sorts scattered batches from `MIN_SORTED` points
-    /// up, and never ordered ones, and the output is the same either way.
-    #[test]
-    fn test_auto_order_around_the_threshold() {
-        let tree = tree();
-        let cube: Vec<[Real; 4]> = grid_points(17, 17, 17, 0.5, 0.5)
-            .into_iter()
-            .map(|[x, y, z]| [x as Real, y as Real, z as Real, z as Real])
-            .collect();
-        let points = shuffled(&cube);
-        for n in [MIN_SORTED - 1, MIN_SORTED, MIN_SORTED + 1] {
-            let batch = Batch::new(&points[..n]);
-            let order = visit_order(&batch.coordinates(), Order::Auto);
-            assert_eq!(order.is_some(), n >= MIN_SORTED, "n = {n}");
-            assert!(order.is_none_or(|o| is_permutation(&o, n)));
-            let ordered = Batch::new(&cube[..n]);
-            assert!(visit_order(&ordered.coordinates(), Order::Auto).is_none());
-
-            let given = query_bits(&tree, &batch, Order::Given);
-            assert_eq!(query_bits(&tree, &batch, Order::Auto), given);
-            assert_eq!(query_bits(&tree, &batch, Order::Spatial), given);
-        }
-    }
-
-    #[test]
-    fn test_explicit_orders() {
-        let empty = Batch::new(&[]);
-        assert_eq!(
-            visit_order(&empty.coordinates(), Order::Spatial),
-            Some(vec![])
-        );
-        let small = Batch::new(&[[1.0; 4], [0.0; 4]]);
-        assert_eq!(
-            visit_order(&small.coordinates(), Order::Spatial),
-            Some(vec![1, 0])
-        );
-        assert_eq!(visit_order(&small.coordinates(), Order::Auto), None);
-        assert_eq!(visit_order(&small.coordinates(), Order::Given), None);
     }
 }
