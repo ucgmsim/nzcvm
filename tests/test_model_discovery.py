@@ -31,15 +31,10 @@ def model_tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_finds_stores_at_any_depth(model_tree: Path) -> None:
-    assert _find_models(model_tree, ["*.zarr"]) == sorted(
-        model_tree / store for store in STORES
-    )
-
-
 @pytest.mark.parametrize(
     ("globs", "expected"),
     [
+        (["*.zarr"], STORES),
         (["Banks.zarr"], ["basins/canterbury/Banks.zarr"]),
         (["canterbury/*.zarr"], STORES[1:3]),
         (["tomography.zarr", "deep.zarr"], [STORES[0], STORES[3]]),
@@ -71,24 +66,25 @@ def test_does_not_enter_stores(
         assert not any(path.is_relative_to(store) for store in stores), path
 
 
-@pytest.mark.parametrize("suffix", [".zarr", ".nc"])
+@pytest.mark.parametrize(
+    ("suffix", "footprint"),
+    [
+        (".zarr", shapely.box(0.0, 0.0, SIDE, SIDE)),
+        (".nc", shapely.box(0.0, 0.0, SIDE, SIDE)),
+        (".zarr", None),
+    ],
+)
 def test_read_mesh_geometry_returns_the_written_footprint(
-    tmp_path: Path, suffix: str
+    tmp_path: Path, suffix: str, footprint: shapely.Geometry | None
 ) -> None:
     mesh = _mesh()
     # netCDF can't store a None attribute, such as an unset transform.
     mesh.attrs = {k: v for k, v in mesh.attrs.items() if v is not None}
+    if footprint is None:
+        del mesh.attrs["geometry"]
     path = tmp_path / f"mesh{suffix}"
     if suffix == ".zarr":
         mesh.to_zarr(path, encoding=mesh_encoding(mesh))
     else:
         mesh.to_netcdf(path, engine="h5netcdf")
-    assert read_mesh_geometry(path) == shapely.box(0.0, 0.0, SIDE, SIDE)
-
-
-def test_read_mesh_geometry_without_footprint(tmp_path: Path) -> None:
-    mesh = _mesh()
-    del mesh.attrs["geometry"]
-    path = tmp_path / "mesh.zarr"
-    mesh.to_zarr(path, encoding=mesh_encoding(mesh))
-    assert read_mesh_geometry(path) is None
+    assert read_mesh_geometry(path) == footprint

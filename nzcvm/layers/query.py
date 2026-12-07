@@ -50,9 +50,11 @@ def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
         The matching paths, sorted.
     """
     found: set[Path] = set()
-    for directory, subdirectories, _ in model_path.walk():
-        for glob in globs:
-            found.update(directory.glob(glob))
+    for directory, subdirectories, files in model_path.walk():
+        for name in subdirectories + files:
+            path = directory / name
+            if any(path.relative_to(model_path).match(glob) for glob in globs):
+                found.add(path)
         # A store is a directory of chunk directories. Not listing them takes
         # discovery of the 76 real stores (NFS) from about 7,500 directory
         # listings with rglob to 2.
