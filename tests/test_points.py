@@ -112,7 +112,6 @@ def test_fills_the_schema(topography: Surface) -> None:
     assert grid.attrs["solver"] == "physical"
     assert np.isnan(grid.attrs["resolution"])
     assert np.isnan(grid[Coordinate.NOMINAL_DEPTH]).all()
-    # The points' bounding box, which covers the points.
     assert grid.attrs["geometry"].equals(
         shapely.box(POINTS_X.min(), POINTS_Y.min(), POINTS_X.max(), POINTS_Y.max())
     )

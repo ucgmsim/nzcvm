@@ -262,7 +262,6 @@ def _point_query_at_depth(kind: str, held: bool) -> Callable[[], Qualities]:
     surface = _held_dem() if held else _dem()
 
     def run() -> Qualities:
-        # The ground once, from the DEM.
         grid = points_at_depth(points.x, points.y, points.depth, surface, NZTM)
         return pipeline(grid)
 
