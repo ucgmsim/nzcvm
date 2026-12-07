@@ -110,7 +110,7 @@ pub fn query_into<Q: Query>(
 ///
 /// `points` is called three times, for the count, the bounding box and the
 /// codes, and must give the same points each time.
-pub fn morton_order<I>(points: impl Fn() -> I) -> Vec<usize>
+fn morton_order<I>(points: impl Fn() -> I) -> Vec<usize>
 where
     I: ExactSizeIterator<Item = [f64; 3]>,
 {
@@ -132,10 +132,15 @@ where
     keys.into_iter().map(|k| (k & mask) as usize).collect()
 }
 
-/// The bits of a [`morton_order`] key over `n` points that hold the index,
-/// and that hold each axis of the code, of what's left after one bit for the
-/// points that aren't finite.
-pub fn key_bits(n: usize) -> (u32, u32) {
+/// How a [`morton_order`] key over `n` points splits its 64 bits:
+/// `(index_bits, axis_bits)`.
+///
+/// From the top, a key is one bit set for a non-finite point, then the
+/// Morton code of the point's cell, `3 * axis_bits` bits, then its index,
+/// `index_bits = ⌈log2 n⌉` bits. Each axis gets an equal share of what the
+/// index leaves, at most [`morton::AXIS_BITS`]: 14 bits at 10^6 points,
+/// which over a 100 km batch is a cell about 6 m across.
+fn key_bits(n: usize) -> (u32, u32) {
     let index_bits = u64::BITS - (n.saturating_sub(1) as u64).leading_zeros();
     let axis_bits = ((u64::BITS - 1).saturating_sub(index_bits) / 3).min(morton::AXIS_BITS);
     (index_bits, axis_bits)
@@ -148,15 +153,16 @@ pub fn key_bits(n: usize) -> (u32, u32) {
 /// a batch tens of kilometres wide and a few deep isn't cut into slabs. The
 /// grids nest: a point's cell with fewer bits is its cell with more, shifted
 /// right by the difference, as their scales differ by a power of two.
-pub struct Quantiser {
+struct Quantiser {
     min: [f64; 3],
     scale: f64,
     last: u64,
 }
 
 impl Quantiser {
-    /// Over the bounding box of the finite `points`.
-    pub fn new(points: impl Iterator<Item = [f64; 3]>, bits: u32) -> Self {
+    /// Over the bounding box of the finite `points`, with `bits` at most
+    /// [`morton::AXIS_BITS`].
+    fn new(points: impl Iterator<Item = [f64; 3]>, bits: u32) -> Self {
         let bounds = points
             .filter(is_finite)
             .fold(Aabb::<f64, 3>::empty(), |b, p| b.grow(&p.into()));
@@ -175,7 +181,7 @@ impl Quantiser {
     }
 
     /// The cell of `p`, or `None` if a coordinate isn't finite.
-    pub fn cell(&self, p: [f64; 3]) -> Option<[u64; 3]> {
+    fn cell(&self, p: [f64; 3]) -> Option<[u64; 3]> {
         // The cast saturates and `min` clamps, so the points on the box's far
         // sides, and any just outside it by rounding, land in edge cells.
         is_finite(&p).then(|| {

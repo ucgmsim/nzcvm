@@ -79,8 +79,8 @@ mod nzcvm {
     /// Parameters controlling a vectorised query (priority range and visiting
     /// order).
     ///
-    /// Bundles them into a single object so that
-    /// [`PyModelTree::query_many`] has a compact signature.
+    /// Bundles them into a single object so that [`PyModelTree::query_many`]
+    /// has a compact signature.
     #[pyclass(from_py_object)]
     // Not `Copy`: `from_py_object` extracts by calling `.clone()`, which
     // clippy flags as `clone_on_copy` when the type is `Copy`.
