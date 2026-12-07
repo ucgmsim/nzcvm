@@ -16,10 +16,12 @@ from typer.testing import CliRunner
 
 from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
 from nzcvm.config.layers.core import LayerConfig
+from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.layers.core import Layer
+from nzcvm.models.model import ModelTree
 from nzcvm.qualities import Qualities, QualitiesSchema
 from nzcvm.query import ModelRange
 from nzcvm.scripts.nzcvm_cli import app
@@ -227,6 +229,17 @@ def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelC
     path = root / "synthetic.toml"
     path.write_text(text)
     return VelocityModelConfig.read_config(path)
+
+
+@pytest.fixture(scope="session")
+def model_tree(synthetic_config: VelocityModelConfig) -> ModelTree:
+    """The synthetic root's models."""
+    query = next(
+        layer
+        for layer in synthetic_config.layers
+        if isinstance(layer, QueryLayerConfig)
+    )
+    return ModelTree.load_models(sorted(Path(query.model_path).glob("*.zarr")))
 
 
 @pytest.fixture(scope="session")

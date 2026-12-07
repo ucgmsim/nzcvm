@@ -3,8 +3,6 @@ and :meth:`~nzcvm.models.model.ModelTree.query_many`'s shortcut past xarray."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 import xarray as xr
@@ -14,8 +12,6 @@ from hypothesis.extra import numpy as hnp
 
 from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
 from nzcvm import qualities
-from nzcvm.config.layers.query import QueryLayerConfig
-from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.models.model import ModelTree
 from nzcvm.qualities import COMPONENTS, DIMS, Qualities, QualitiesSchema
@@ -140,16 +136,6 @@ def test_blend_rejects_an_out_it_cannot_write_into() -> None:
 # ---------------------------------------------------------------------------
 # query_many
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def model_tree(synthetic_config: VelocityModelConfig) -> ModelTree:
-    query = next(
-        layer
-        for layer in synthetic_config.layers
-        if isinstance(layer, QueryLayerConfig)
-    )
-    return ModelTree.load_models(sorted(Path(query.model_path).glob("*.zarr")))
 
 
 def test_query_many_broadcasts_its_inputs(

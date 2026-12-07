@@ -9,6 +9,7 @@
 //! not, and [`query_into`] can visit those in Morton (Z-order) order
 //! instead, writing each result to its own row.
 
+use bvh::aabb::Aabb;
 use nalgebra::Point4;
 use ndarray::{ArrayView1, ArrayViewMut2};
 
@@ -29,12 +30,8 @@ pub struct Coordinates<'a> {
 }
 
 impl Coordinates<'_> {
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.x.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.x.is_empty()
     }
 
     /// The coordinates of every point that the visiting order is computed
@@ -111,8 +108,8 @@ pub fn query_into<Q: Query>(
 /// the caller's order and the result is deterministic. Points with a
 /// non-finite coordinate go last, in the caller's order.
 ///
-/// `points` is called twice, for the bounding box and for the codes, and
-/// must give the same points each time.
+/// `points` is called three times, for the count, the bounding box and the
+/// codes, and must give the same points each time.
 pub fn morton_order<I>(points: impl Fn() -> I) -> Vec<usize>
 where
     I: ExactSizeIterator<Item = [f64; 3]>,
@@ -160,21 +157,21 @@ pub struct Quantiser {
 impl Quantiser {
     /// Over the bounding box of the finite `points`.
     pub fn new(points: impl Iterator<Item = [f64; 3]>, bits: u32) -> Self {
-        let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in points.filter(is_finite) {
-            for d in 0..3 {
-                min[d] = min[d].min(p[d]);
-                max[d] = max[d].max(p[d]);
-            }
-        }
-        let extent = (0..3).map(|d| max[d] - min[d]).fold(0.0, f64::max);
+        let bounds = points
+            .filter(is_finite)
+            .fold(Aabb::<f64, 3>::empty(), |b, p| b.grow(&p.into()));
+        let extent = bounds.size().max();
         let last = (1u64 << bits) - 1;
         let scale = if extent > 0.0 {
             (1u64 << bits) as f64 / extent
         } else {
             0.0
         };
-        Self { min, scale, last }
+        Self {
+            min: bounds.min.into(),
+            scale,
+            last,
+        }
     }
 
     /// The cell of `p`, or `None` if a coordinate isn't finite.
@@ -195,7 +192,7 @@ fn is_finite(p: &[f64; 3]) -> bool {
 mod tests {
     use super::*;
     use nalgebra::Point3;
-    use ndarray::{Array1, Array2};
+    use ndarray::Array2;
     use proptest::prelude::*;
 
     use crate::mesh::MeshModel;
@@ -264,53 +261,30 @@ mod tests {
         ]
     }
 
-    #[derive(Debug)]
-    struct Batch {
-        x: Array1<Real>,
-        y: Array1<Real>,
-        z: Array1<Real>,
-        depth: Array1<Real>,
-    }
-
-    impl Batch {
-        fn new(points: &[[Real; 4]]) -> Self {
-            let column = |d: usize| points.iter().map(|p| p[d]).collect();
-            Batch {
-                x: column(0),
-                y: column(1),
-                z: column(2),
-                depth: column(3),
-            }
-        }
-
-        fn coordinates(&self) -> Coordinates<'_> {
-            Coordinates {
-                x: self.x.view(),
-                y: self.y.view(),
-                z: self.z.view(),
-                depth: self.depth.view(),
-            }
-        }
-
-        fn len(&self) -> usize {
-            self.x.len()
-        }
-    }
-
-    fn batch(max: usize) -> impl Strategy<Value = Batch> {
+    /// Batches of points, one row of `[x, y, z, depth]` each.
+    fn batch(max: usize) -> impl Strategy<Value = Array2<Real>> {
         prop::collection::vec(
             [coordinate(), coordinate(), coordinate(), coordinate()],
             0..max,
         )
-        .prop_map(|points| Batch::new(&points))
+        .prop_map(Array2::from)
     }
 
-    /// `out` after querying `batch` in `order`, as bits, from a buffer
+    fn coordinates(batch: &Array2<Real>) -> Coordinates<'_> {
+        Coordinates {
+            x: batch.column(0),
+            y: batch.column(1),
+            z: batch.column(2),
+            depth: batch.column(3),
+        }
+    }
+
+    /// `out` after querying `batch`, sorted or not, as bits, from a buffer
     /// prefilled with a distinct pattern so untouched rows show.
-    fn query_bits(tree: &ModelTree, batch: &Batch, sort: bool) -> Vec<u64> {
-        let n = batch.len();
+    fn query_bits(tree: &ModelTree, batch: &Array2<Real>, sort: bool) -> Vec<u64> {
+        let n = batch.nrows();
         let mut out = Array2::from_shape_fn((n, 6), |(i, c)| -((i * 6 + c) as Real) - 0.25);
-        query_into(tree, out.view_mut(), &batch.coordinates(), 0, 255, sort);
+        query_into(tree, out.view_mut(), &coordinates(batch), 0, 255, sort);
         // A no-op under `high_precision`, where `Real` is `f64`.
         #[allow(clippy::useless_conversion)]
         out.iter().map(|v| u64::from(v.to_bits())).collect()
@@ -347,9 +321,9 @@ mod tests {
 
         #[test]
         fn prop_morton_order_is_a_permutation(batch in batch(500)) {
-            let coords = batch.coordinates();
+            let coords = coordinates(&batch);
             let order = morton_order(|| coords.keys());
-            prop_assert!(is_permutation(&order, batch.len()));
+            prop_assert!(is_permutation(&order, batch.nrows()));
         }
 
         /// The permutation visits the cells of the finest grid the key holds
@@ -357,9 +331,9 @@ mod tests {
         /// caller's order; and so the cells of any coarser grid in order too.
         #[test]
         fn prop_morton_order_sorts_by_cell(batch in batch(500), bits in 1u32..=21) {
-            let coords = batch.coordinates();
+            let coords = coordinates(&batch);
             let order = morton_order(|| coords.keys());
-            let axis_bits = key_bits(batch.len()).1;
+            let axis_bits = key_bits(batch.nrows()).1;
             let fine = cell_keys(&coords, axis_bits);
             prop_assert!(order.windows(2).all(|w| fine(w[0]) < fine(w[1])));
             let coarse = cell_keys(&coords, bits.min(axis_bits));

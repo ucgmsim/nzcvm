@@ -1,8 +1,4 @@
 //! Morton (Z-order) codes of integer cells in three dimensions.
-//!
-//! The one implementation in the package: the tomography converter orders a
-//! grid's vertices by it, through [`crate`]'s `morton_encode`, and
-//! [`crate::batch`] orders scattered query points by it.
 
 /// Bits of each coordinate a code holds; the code holds `3 * AXIS_BITS`.
 pub const AXIS_BITS: u32 = 21;
@@ -12,7 +8,7 @@ pub const AXIS_BITS: u32 = 21;
 ///
 /// The "magic bits" method:
 /// <https://www.forceflow.be/2013/10/07/morton-encodingdecoding-through-bit-interleaving-implementations/>
-pub fn spread3(v: u64) -> u64 {
+fn spread3(v: u64) -> u64 {
     let mut x = v & 0x1f_ffff;
     x = (x | x << 32) & 0x001f_0000_0000_ffff;
     x = (x | x << 16) & 0x001f_0000_ff00_00ff;

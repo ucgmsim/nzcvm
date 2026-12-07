@@ -32,7 +32,7 @@ mod nzcvm {
     use bvh::aabb::Aabb;
 
     use nalgebra::{Affine3, Matrix4, Point2, Point3, Point4};
-    use ndarray::{Array1, Array2, Axis, array, azip};
+    use ndarray::{Array1, Array2, Axis, Zip, array, azip};
     use numpy::{
         IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
         PyReadonlyArray3, PyReadwriteArray2, PyUntypedArrayMethods,
@@ -689,11 +689,11 @@ mod nzcvm {
                 c.len(),
             )));
         }
-        let mut codes = Array1::<u64>::zeros(a.len());
-        py.detach(|| {
-            azip!((code in &mut codes, &a in &a, &b in &b, &c in &c) {
-                *code = morton::encode([a, b, c]);
-            });
+        let codes = py.detach(|| {
+            Zip::from(&a)
+                .and(&b)
+                .and(&c)
+                .map_collect(|&a, &b, &c| morton::encode([a, b, c]))
         });
         Ok(codes.into_pyarray(py))
     }
