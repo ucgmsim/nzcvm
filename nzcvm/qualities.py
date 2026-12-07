@@ -95,7 +95,8 @@ COMPONENTS: tuple[str, ...] = tuple(component.value for component in Component)
 
 
 def make_qualities(
-    components: Mapping[str, xr.DataArray | xr.Variable | np.ndarray],
+    components: Mapping[str, xr.DataArray | xr.Variable | np.ndarray]
+    | Mapping[Component, xr.DataArray | xr.Variable | np.ndarray],
     coords: xr.Coordinates | None = None,
 ) -> Qualities:
     """Build a :class:`Qualities` cheaply from its six components.
@@ -110,7 +111,8 @@ def make_qualities(
     Parameters
     ----------
     components :
-        One array for each :class:`~nzcvm.components.Component`, by name.
+        One array for each :class:`~nzcvm.components.Component`, keyed by
+        the component or its name.
         Each is a :class:`xarray.DataArray` or :class:`xarray.Variable` on
         :data:`DIMS`, in that order, or a 3-D :class:`numpy.ndarray` laid
         out on them.  All have the same shape and, as the schema expects,
@@ -142,8 +144,9 @@ def make_qualities(
     variables = {}
     coord_variables: dict[Hashable, xr.Variable] = {}
     indexes: dict[Hashable, xr.Index] = {}
-    for name in COMPONENTS:
-        array = components[name]
+    for component in Component:
+        name = component.value
+        array = components[component]
         if isinstance(array, xr.DataArray):
             if coords is None:
                 for coord_name, coord in array.coords.variables.items():
@@ -196,7 +199,6 @@ def blend(
     lhs: Qualities,
     rhs: Qualities,
     out: Qualities | None = None,
-    where: np.ndarray | None = None,
 ) -> Qualities:
     """Alpha-composite *lhs* (foreground) over *rhs* (background).
 
@@ -210,10 +212,6 @@ def blend(
         Optional existing :class:`Qualities` dataset to write results into
         in-place.  When provided it's also the return value.  It may be
         *lhs* or *rhs* itself.
-    where :
-        Optional boolean array broadcastable to the qualities shape.  When
-        supplied, the blend writes only where the mask is ``True`` and leaves
-        every other position in *out* alone.  Requires *out*.
 
     Returns
     -------
@@ -223,8 +221,7 @@ def blend(
     Raises
     ------
     ValueError
-        If *lhs*, *rhs* and *out* aren't all the same shape, or *where* is
-        given without *out*.
+        If *lhs*, *rhs* and *out* aren't all the same shape.
     TypeError
         If *out* isn't held in NumPy arrays, such as when it is dask-backed.
     """
@@ -232,8 +229,6 @@ def blend(
     # apply_ufunc: 91 µs against 6.2 ms for 100 points, and 3.5 ms against
     # 11 ms for 1e5, with scratch memory bounded by the block.
     if out is None:
-        if where is not None:
-            raise ValueError("A blend under a mask needs out to keep the rest.")
         coords = xr.merge(
             [lhs.coords.to_dataset(), rhs.coords.to_dataset()],
             join="exact",
@@ -252,9 +247,6 @@ def blend(
             raise ValueError(
                 f"Can't blend qualities of shape {array.shape} into {shape}."
             )
-    mask = (
-        None if where is None else np.broadcast_to(np.asarray(where, dtype=bool), shape)
-    )
 
     # Whole rows along i, so each block is a view of every array.
     row = math.prod(shape[1:])
@@ -264,17 +256,10 @@ def blend(
         lhs_block = [array[block] for array in lhs_arrays]
         rhs_block = [array[block] for array in rhs_arrays]
         out_block = [array[block] for array in out_arrays]
-        where_block = None if mask is None else mask[block]
-        if where_block is not None and not where_block.any():
-            continue
         blended = _nzcvm.blend_many(
             np.stack(lhs_block, axis=-1).reshape(-1, len(COMPONENTS)),
             np.stack(rhs_block, axis=-1).reshape(-1, len(COMPONENTS)),
         ).reshape(*out_block[0].shape, len(COMPONENTS))
         for column, array in enumerate(out_block):
-            np.copyto(
-                array,
-                blended[..., column],
-                where=True if where_block is None else where_block,
-            )
+            array[...] = blended[..., column]
     return out

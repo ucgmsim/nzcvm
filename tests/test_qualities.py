@@ -100,26 +100,17 @@ def test_make_qualities_rejects_missing_components_and_other_dims() -> None:
 # ---------------------------------------------------------------------------
 
 
-@given(
-    shape=shapes,
-    data=st.data(),
-    block=st.sampled_from([1, 7, qualities.BLEND_BLOCK]),
-)
-def test_blend_blends_each_masked_point_alone(
-    shape: tuple[int, ...], data: st.DataObject, block: int
-) -> None:
-    """Whatever the blocks, a point under the mask is ``blend_many`` of its
-    two rows, and the rest keep *out*."""
-    where = data.draw(hnp.arrays(bool, shape))
+@given(shape=shapes, block=st.sampled_from([1, 7, qualities.BLEND_BLOCK]))
+def test_blend_blends_each_point_alone(shape: tuple[int, ...], block: int) -> None:
+    """Whatever the blocks, each point is ``blend_many`` of its two rows."""
     lhs, rhs = _qualities(shape, 0), _qualities(shape, 1)
-    blended = _nzcvm.blend_many(
+    expected = _nzcvm.blend_many(
         _rows(lhs).reshape(-1, 6), _rows(rhs).reshape(-1, 6)
     ).reshape(*shape, 6)
-    expected = np.where(where[..., np.newaxis], blended, _rows(rhs))
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(qualities, "BLEND_BLOCK", block)
-        result = qualities.blend(lhs, rhs, out=rhs, where=where)
+        result = qualities.blend(lhs, rhs, out=rhs)
 
     assert result is rhs
     np.testing.assert_array_equal(_rows(rhs), expected)
@@ -134,28 +125,10 @@ def test_blend_into_lhs_or_a_new_dataset() -> None:
     xr.testing.assert_identical(qualities.blend(lhs, rhs, out=lhs), expected)
 
 
-def test_blend_broadcasts_a_column_mask() -> None:
-    shape = (6, 1, 4)
-    lhs, rhs = _qualities(shape, 0), _qualities(shape, 1)
-    column = np.array([True, False, True, True, False, False])[:, None, None]
-    expected = qualities.blend(
-        lhs, rhs.copy(deep=True), out=rhs.copy(deep=True), where=column.repeat(4, 2)
-    )
-    xr.testing.assert_identical(
-        qualities.blend(lhs, rhs, out=rhs, where=column), expected
-    )
-
-
 def test_blend_rejects_other_shapes() -> None:
     lhs, rhs = _qualities((4, 1, 1), 0), _qualities((5, 1, 1), 1)
     with pytest.raises(ValueError, match="shape"):
         qualities.blend(lhs, rhs, out=rhs)
-
-
-def test_blend_needs_out_under_a_mask() -> None:
-    lhs, rhs = _qualities((4, 1, 1), 0), _qualities((4, 1, 1), 1)
-    with pytest.raises(ValueError, match="needs out"):
-        qualities.blend(lhs, rhs, where=np.ones((4, 1, 1), dtype=bool))
 
 
 def test_blend_rejects_an_out_it_cannot_write_into() -> None:

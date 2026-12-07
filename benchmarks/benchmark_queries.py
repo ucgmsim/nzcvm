@@ -58,7 +58,7 @@ from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
-from nzcvm.grids.grid import Grid
+from nzcvm.grids.grid import ColumnSubset, Grid
 from nzcvm.grids.points import points_grid
 from nzcvm.layers.core import Layer
 from nzcvm.layers.pipeline import build_pipeline
@@ -297,14 +297,26 @@ MASKS = {"no_mask": None, "sparse_mask": 0.01, "dense_mask": 0.9}
 
 
 def _blend(n: int, mask: str) -> Callable[[], Qualities]:
+    """Blend every point, or as the layers blend under a mask: on the
+    :class:`ColumnSubset` it selects, written back into *out*."""
     lhs, out = _qualities(n, 0), _qualities(n, 1)
     fraction = MASKS[mask]
-    where = (
-        None
-        if fraction is None
-        else np.random.default_rng(2).uniform(size=_columns(n)) < fraction
+    if fraction is None:
+        return lambda: qualities.blend(lhs, out, out=out)
+    where = xr.DataArray(
+        np.random.default_rng(2).uniform(size=_columns(n)) < fraction,
+        dims=(Coordinate.I, Coordinate.J, Coordinate.K),
     )
-    return lambda: qualities.blend(lhs, out, out=out, where=where)
+    subset = ColumnSubset.from_mask(where)
+    subset_lhs, subset_where = subset.select(lhs), subset.select(where)
+
+    def blend_subset() -> Qualities:
+        background = subset.select(out)
+        qualities.blend(subset_lhs, background, out=background)
+        subset.write(background, out, where=subset_where)
+        return out
+
+    return blend_subset
 
 
 def _schema(n: int, how: str) -> Callable[[], object]:
