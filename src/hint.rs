@@ -106,11 +106,11 @@ mod tests {
 
     /// The misses, counted from 1, at which a run of `n` misses that all
     /// find their point records.
-    fn recordings(back_off: &mut BackOff, n: u32) -> Vec<u32> {
+    fn recordings(back_off: &mut BackOff, n: u32, found: bool) -> Vec<u32> {
         (1..=n)
             .filter(|_| {
                 let record = back_off.should_record();
-                back_off.miss(record);
+                back_off.miss(record && found);
                 record
             })
             .collect()
@@ -125,7 +125,7 @@ mod tests {
         let then = (2..).map(|k| k << MAX_LEVEL);
         let expected: Vec<u32> = powers.chain(then).take_while(|&m| m <= n).collect();
         let mut back_off = BackOff::default();
-        assert_eq!(recordings(&mut back_off, n), expected);
+        assert_eq!(recordings(&mut back_off, n, true), expected);
         assert_eq!(back_off.level, MAX_LEVEL);
     }
 
@@ -135,14 +135,14 @@ mod tests {
     fn test_hits_decay_to_level_zero() {
         let mut back_off = BackOff::default();
         assert_eq!(
-            recordings(&mut back_off, 1 << START_LEVEL),
+            recordings(&mut back_off, 1 << START_LEVEL, true),
             [1 << START_LEVEL]
         );
         for _ in 0..=START_LEVEL + 1 {
             back_off.hit();
         }
         assert_eq!(back_off.level, 0);
-        assert_eq!(recordings(&mut back_off, 1), [1]);
+        assert_eq!(recordings(&mut back_off, 1, true), [1]);
         // The recording raised the level; the next hit lowers it again.
         back_off.hit();
         assert_eq!(back_off.level, 0);
@@ -154,14 +154,10 @@ mod tests {
     fn test_points_outside_try_to_record_once_per_period() {
         let mut back_off = BackOff::default();
         let n = 1000;
-        let attempts = (0..n)
-            .filter(|_| {
-                let record = back_off.should_record();
-                back_off.miss(false);
-                record
-            })
-            .count();
-        assert_eq!(attempts, n >> START_LEVEL);
+        assert_eq!(
+            recordings(&mut back_off, n, false).len() as u32,
+            n >> START_LEVEL
+        );
         assert_eq!(back_off.level, START_LEVEL);
     }
 

@@ -37,7 +37,7 @@ const MAX_START: u32 = (1 << 29) - 1;
 const STACK_CAPACITY: usize = 16;
 
 /// A contiguous run of simplices forming one leaf.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct LeafRange {
     start: u32,
     count: u32,
@@ -282,7 +282,7 @@ impl CompactBvh {
         let mut recording = Recording {
             region: Aabb::infinite(),
             outside: SmallVec::new(),
-            leaves: [LeafRange { start: 0, count: 0 }; MAX_LEAVES],
+            leaves: [LeafRange::default(); MAX_LEAVES],
             scanned: 0,
         };
         let found = self.descend(simplices, point, &mut recording)?;
@@ -404,7 +404,7 @@ impl Default for Recorded {
     fn default() -> Self {
         Self {
             region: Aabb::empty(),
-            leaves: [LeafRange { start: 0, count: 0 }; MAX_LEAVES],
+            leaves: [LeafRange::default(); MAX_LEAVES],
         }
     }
 }
@@ -437,7 +437,7 @@ fn cut(safe: &mut Aabb<Real, 3>, other: &Aabb<Real, 3>, point: &Point3<Real>) ->
     // equal shares wins.
     let mut best: Option<(Real, Aabb<Real, 3>)> = None;
     for a in 0..3 {
-        let extent = safe.max[a] - safe.min[a];
+        let extent = safe.size()[a];
         let mut consider = |kept: Real, cut: Aabb<Real, 3>| {
             let share = if extent > 0.0 { kept / extent } else { 1.0 };
             if best.is_none_or(|(s, _)| share > s) {

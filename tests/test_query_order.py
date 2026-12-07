@@ -18,24 +18,11 @@ import pytest
 import xarray as xr
 
 from nzcvm import nzcvm as _nzcvm  # ty: ignore[unresolved-import]
-from nzcvm.config.layers.query import QueryLayerConfig
-from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.models.model import ModelTree
 from nzcvm.models.surface import Surface
 
 #: Points in the grid batch.
 N = 20_000
-
-
-@pytest.fixture(scope="module")
-def models_path(synthetic_config: VelocityModelConfig) -> Path:
-    """The synthetic models' directory."""
-    query = next(
-        layer
-        for layer in synthetic_config.layers
-        if isinstance(layer, QueryLayerConfig)
-    )
-    return Path(query.model_path)
 
 
 @pytest.fixture(scope="module")
@@ -76,10 +63,9 @@ def columns(models_path: Path) -> list[np.ndarray]:
     # A column is the nodes sharing their horizontal model coordinates, in
     # order down it.
     _, column = np.unique(local[:, :2], axis=0, return_inverse=True)
+    order = np.lexsort((local[:, 2], column))
     points = []
-    for c in range(column.max() + 1):
-        nodes = world[column == c]
-        nodes = nodes[np.argsort(local[column == c, 2])]
+    for nodes in np.split(world[order], np.cumsum(np.bincount(column))[:-1]):
         for top, bottom in itertools.pairwise(nodes):
             points.extend(top + f * (bottom - top) for f in (0.0, 0.25, 0.5, 0.8))
         points.append(nodes[-1])

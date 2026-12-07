@@ -232,14 +232,20 @@ def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelC
 
 
 @pytest.fixture(scope="session")
-def model_tree(synthetic_config: VelocityModelConfig) -> ModelTree:
-    """The synthetic root's models."""
+def models_path(synthetic_config: VelocityModelConfig) -> Path:
+    """The directory of the synthetic root's models."""
     query = next(
         layer
         for layer in synthetic_config.layers
         if isinstance(layer, QueryLayerConfig)
     )
-    return ModelTree.load_models(sorted(Path(query.model_path).glob("*.zarr")))
+    return Path(query.model_path)
+
+
+@pytest.fixture(scope="session")
+def model_tree(models_path: Path) -> ModelTree:
+    """The synthetic root's models."""
+    return ModelTree.load_models(sorted(models_path.glob("*.zarr")))
 
 
 @pytest.fixture(scope="session")
