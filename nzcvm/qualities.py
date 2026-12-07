@@ -235,7 +235,9 @@ def blend(
         if where is not None:
             raise ValueError("A blend under a mask needs out to keep the rest.")
         coords = xr.merge(
-            [lhs.coords.to_dataset(), rhs.coords.to_dataset()], join="exact"
+            [lhs.coords.to_dataset(), rhs.coords.to_dataset()],
+            join="exact",
+            compat="no_conflicts",
         ).coords
         shape = tuple(lhs.sizes[dim] for dim in DIMS)
         out = make_qualities(

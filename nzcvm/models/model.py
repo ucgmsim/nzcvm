@@ -599,7 +599,8 @@ class ModelTree:
         if not share_layout:
             x, y, z, depth = xr.broadcast(x, y, z, depth)
             coords = xr.merge(
-                [array.coords.to_dataset() for array in (x, y, z, depth)]
+                [array.coords.to_dataset() for array in (x, y, z, depth)],
+                compat="no_conflicts",
             ).coords
         values = self._query_many_raw(
             x.data, y.data, z.data, depth.data, model_range=model_range
