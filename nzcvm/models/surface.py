@@ -5,7 +5,7 @@ point-query interpolation, used to convert depth-below-surface coordinates
 into absolute elevations.
 
 A :class:`SurfaceGrid` holds values on a regular latitude/longitude grid
-projected into NZTM, interpolated bilinearly. :func:`read_surface_file` reads
+projected by :data:`TRANSFORMER`, interpolated bilinearly. :func:`read_surface_file` reads
 one from a modeller-style HDF5 surface file, which holds 1-D ``latitude`` and
 ``longitude`` axes and 2-D scalar datasets indexed ``(latitude, longitude)``.
 """
@@ -94,7 +94,7 @@ class Surface:
 
     #: ``z(y, x)`` with increasing 1-D frame coordinates.
     values: xr.DataArray
-    #: The affine map from NZTM into the frame, as a 2 x 3 matrix.
+    #: The affine map from the projected CRS into the frame, as a 2 x 3 matrix.
     frame: np.ndarray
     #: Nodes kept in memory by :meth:`hold`, or ``None``.
     held: HeldNodes | None = field(default=None, repr=False)
@@ -141,7 +141,7 @@ class Surface:
         Parameters
         ----------
         bounds :
-            ``(xmin, ymin, xmax, ymax)`` in NZTM, such as a geometry's
+            ``(xmin, ymin, xmax, ymax)`` in the projected CRS, such as a geometry's
             ``bounds``.  The window spans the cells holding the box's
             points, and a node more on each side.  If ``None``, hold every
             node.
@@ -175,17 +175,17 @@ class Surface:
         )
 
     def to_frame(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """NZTM points ``(x, y)`` in the surface's frame."""
+        """Projected points ``(x, y)`` in the surface's frame."""
         frame_x, frame_y = self.frame @ np.stack([x, y, np.ones_like(x)])
         return frame_x, frame_y
 
     def from_frame(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Frame points ``(x, y)`` in NZTM."""
+        """Frame points ``(x, y)`` in the projected CRS."""
         linear, offset = self.frame[:, :2], self.frame[:, 2]
-        nztm_x, nztm_y = np.linalg.solve(
+        projected_x, projected_y = np.linalg.solve(
             linear, np.stack([x - offset[0], y - offset[1]])
         )
-        return nztm_x, nztm_y
+        return projected_x, projected_y
 
     def __dask_tokenize__(self) -> object:
         """A token for dask that doesn't read the surface.
@@ -204,7 +204,7 @@ class Surface:
 
     @property
     def corners(self) -> np.ndarray:
-        """``(4, 2)`` NZTM positions of the grid's corner nodes."""
+        """``(4, 2)`` projected positions of the grid's corner nodes."""
         x, y = self.values.x.values, self.values.y.values
         frame_x = np.array([x[0], x[-1], x[0], x[-1]])
         frame_y = np.array([y[0], y[0], y[-1], y[-1]])
@@ -388,7 +388,20 @@ def _node_window(nodes: np.ndarray, position: np.ndarray) -> slice:
     finite = position[np.isfinite(position)]
     if finite.size == 0:
         return slice(0, 0)
-    # The lower node of each end's cell, as a query finds it.
+    # A query at p interpolates in the cell from its lower node to the next.
+    # Only the outermost positions matter: the window runs from the lower
+    # node of the first's cell to the upper node of the last's, plus one
+    # node each side. With nodes at 0, 1, ..., 7 and positions 1.4,
+    # 3.2 and 4.6, the cells run from node 1 to node 5, and the window is
+    # nodes 0..6, slice(0, 7):
+    #
+    #   position         x        x      x
+    #   node      0----1----2----3----4----5----6----7
+    #   cells          |___________________|
+    #   window    |_____________________________|
+    #
+    # Clipping keeps a position off the nodes' ends in the edge cell, as
+    # the query clamps it.
     lower = np.searchsorted(nodes, [finite.min(), finite.max()], side="right") - 1
     first, last = np.clip(lower, 0, len(nodes) - 2)
     return slice(max(int(first) - 1, 0), min(int(last) + 3, len(nodes)))
@@ -472,7 +485,7 @@ def read_surface_file(
     flip: bool = True,
     bbox: tuple[float, float, float, float] | None = None,
 ) -> SurfaceGrid:
-    """Read one scalar of an HDF5 surface file onto an NZTM grid.
+    """Read one scalar of an HDF5 surface file onto a grid projected by :data:`TRANSFORMER`.
 
     Parameters
     ----------
@@ -536,7 +549,7 @@ def _bbox_frame_range(
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """The x and y ranges, in *surface*'s frame, covering a lat/lon *bbox*."""
     min_lat, max_lat, min_lon, max_lon = bbox
-    # Densified, since a latitude/longitude box curves in NZTM.
+    # Densified, since a latitude/longitude box curves once projected.
     x0, y0, x1, y1 = TRANSFORMER.transform_bounds(
         min_lon, min_lat, max_lon, max_lat, densify_pts=21
     )
@@ -604,7 +617,7 @@ def read_surface_window(
     bbox: tuple[float, float, float, float] | None = None,
     spacing: float | None = None,
 ) -> SurfaceGrid:
-    """Read a surface, as depth (+z down), around *bbox* onto an NZTM grid.
+    """Read a surface, as depth (+z down), around *bbox* onto a projected grid.
 
     A Zarr store contains a surface already stored as depth. This reads the
     window covering the box, started and stopped on whole blocks so blocks
@@ -641,9 +654,9 @@ def read_surface_window(
     if factor > 1:
         z = z.coarsen(x=factor, y=factor, boundary="trim").mean()
     frame_x, frame_y = np.meshgrid(z.x.values, z.y.values)
-    nztm_x, nztm_y = surface.from_frame(frame_x.ravel(), frame_y.ravel())
+    projected_x, projected_y = surface.from_frame(frame_x.ravel(), frame_y.ravel())
     return SurfaceGrid(
-        nztm_x.reshape(frame_x.shape),
-        nztm_y.reshape(frame_x.shape),
+        projected_x.reshape(frame_x.shape),
+        projected_y.reshape(frame_x.shape),
         np.asarray(z.values, dtype=np.float64),
     )
