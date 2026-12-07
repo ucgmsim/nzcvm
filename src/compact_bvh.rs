@@ -368,6 +368,10 @@ impl CompactBvh {
 /// Most leaves a [`Recorded`] holds.
 const MAX_LEAVES: usize = 6;
 
+/// Boxes that missed the point a recording keeps inline; past these it
+/// spills to the heap.
+const OUTSIDE_CAPACITY: usize = 64;
+
 /// How [`CompactBvh::locate_recording`] last descended the tree, so that the
 /// next point need not if the descent would go the same way.
 ///
@@ -507,7 +511,7 @@ struct Recording<'a> {
     /// Inside every box found to hold the point.
     region: Aabb<Real, 3>,
     /// The boxes found not to.
-    outside: SmallVec<[&'a Aabb<Real, 3>; 64]>,
+    outside: SmallVec<[&'a Aabb<Real, 3>; OUTSIDE_CAPACITY]>,
     /// The first leaves scanned, in order.
     leaves: [LeafRange; MAX_LEAVES],
     /// How many leaves were scanned.

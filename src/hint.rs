@@ -16,6 +16,8 @@ use crate::simplex::Simplex;
 const START_LEVEL: u8 = 4;
 
 /// A run of misses records at least at every `2^MAX_LEVEL`-th.
+// Points in no order over a 96³ warped mesh (4.3M tetrahedra) cost 2-5%
+// more than without a hint with a cap of 6 or 8, and 0-3% more with 12.
 const MAX_LEVEL: u8 = 12;
 
 /// When to record: a run of misses records at every `2^level`-th miss.
