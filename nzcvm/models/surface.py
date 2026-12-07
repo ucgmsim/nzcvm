@@ -83,7 +83,7 @@ class Surface:
     cell from the coordinate indexes.  It then interpolates bilinearly
     between the cell's corners.
 
-    A surface from :meth:`load` is lazily indexed, so every query reads its
+    A surface from :meth:`load` is lazily indexed.  A query reads its
     corners from the store again, decompressing each chunk it touches.  It
     reads them as one block spanning the query's cells when that block is
     small (see :data:`SLICE_READ_NODES`), or else as one pointwise
@@ -400,7 +400,7 @@ def _node_window(nodes: np.ndarray, position: np.ndarray) -> slice:
     #   cells          |___________________|
     #   window    |_____________________________|
     #
-    # Clipping keeps a position off the nodes' ends in the edge cell, as
+    # A position past either end of the nodes clips to the edge cell, as
     # the query clamps it.
     lower = np.searchsorted(nodes, [finite.min(), finite.max()], side="right") - 1
     first, last = np.clip(lower, 0, len(nodes) - 2)

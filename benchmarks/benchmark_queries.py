@@ -376,8 +376,8 @@ def _basin_points(n: int, inside: bool, seed: int = 6) -> Points:
 
     Inside, each point lies within 90% of a basin's outline radius and above
     90% of the sediment thickness there, where the basin overlaps the
-    tomography. Outside, the points lie beyond 110% of every basin's radius
-    and take the same depths, so the two sets differ only in the basins.
+    tomography. Outside, the points lie at the same depths beyond 110% of
+    every basin's radius.
     """
     rng = np.random.default_rng(seed)
     basins = list(synthetic.BASINS.values())
