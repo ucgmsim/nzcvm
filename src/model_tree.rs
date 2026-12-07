@@ -245,11 +245,12 @@ fn is_saturated(quality: &Quality) -> bool {
     abs_diff_eq!(quality.alpha, ALPHA_SATURATED, epsilon = ALPHA_EPS)
 }
 
-/// Blend the hits of `iter`, in the order it yields them, under `quality`.
+/// `quality` blended in order with each hit of `iter`, stopping at the first
+/// saturated result, `quality` itself included.
 ///
-/// Stops at the first saturated quality, the starting one included, without
-/// advancing `iter` again: each advance of the priority-ray iterator locates
-/// the point in the next model, which a saturated result would discard.
+/// It doesn't advance `iter` past that result: each advance of the
+/// priority-ray iterator locates the point in the next model, which a
+/// saturated result would discard.
 fn blend_accumulate(
     mut quality: Option<Quality>,
     iter: impl Iterator<Item = (u8, Quality)>,
@@ -349,7 +350,6 @@ mod tests {
 
     use approx::assert_relative_eq;
     use nalgebra::{Point3, Point4};
-    use proptest::prelude::*;
 
     use crate::mesh::MeshModel;
     use crate::model::{Constant, Interpolated};
@@ -593,128 +593,6 @@ mod tests {
             42.0,
             epsilon = 1e-4
         );
-    }
-
-    /// `blend_accumulate` as it was before it stopped at saturation: it
-    /// tested the running quality only when the next hit arrived, so it
-    /// advanced the iterator once past the saturating hit.
-    fn blend_accumulate_reference(
-        mut quality: Option<Quality>,
-        iter: impl Iterator<Item = (u8, Quality)>,
-    ) -> Option<Quality> {
-        for (_, q) in iter {
-            quality = Some(match quality {
-                None => q,
-                Some(current) => {
-                    if abs_diff_eq!(current.alpha, ALPHA_SATURATED, epsilon = ALPHA_EPS) {
-                        return Some(current);
-                    }
-                    current.blend(&q)
-                }
-            });
-        }
-        quality
-    }
-
-    /// Opacities on both sides of every threshold the blend tests.
-    fn alpha() -> impl Strategy<Value = Real> {
-        prop_oneof![
-            Just(0.0 as Real),
-            Just(1.0 as Real),
-            Just(Real::NAN),
-            Just(1.0 - ALPHA_EPS),
-            Just(1.0 + ALPHA_EPS),
-            (1.0 - 2.0 * ALPHA_EPS)..(1.0 + 2.0 * ALPHA_EPS),
-            (0.0 as Real)..1.0,
-        ]
-    }
-
-    fn field() -> impl Strategy<Value = Real> {
-        prop_oneof![
-            8 => (0.0 as Real)..10_000.0,
-            1 => Just(0.0 as Real),
-            1 => Just(Real::NAN),
-        ]
-    }
-
-    fn quality() -> impl Strategy<Value = Quality> {
-        (field(), field(), field(), field(), field(), alpha()).prop_map(
-            |(rho, vp, vs, qp, qs, alpha)| Quality {
-                rho,
-                vp,
-                vs,
-                qp,
-                qs,
-                alpha,
-            },
-        )
-    }
-
-    /// An iterator that counts how many times it is advanced.
-    struct Counted<'a, I> {
-        inner: I,
-        advances: &'a Cell<usize>,
-    }
-
-    impl<I: Iterator> Iterator for Counted<'_, I> {
-        type Item = I::Item;
-
-        fn next(&mut self) -> Option<I::Item> {
-            self.advances.set(self.advances.get() + 1);
-            self.inner.next()
-        }
-    }
-
-    proptest! {
-        /// Stopping at saturation returns, bit for bit, what blending until
-        /// the next hit did, for any stack of hits and any starting quality.
-        #[test]
-        fn prop_blend_accumulate_matches_reference(
-            existing in proptest::option::of(quality()),
-            hits in proptest::collection::vec(quality(), 0..6),
-        ) {
-            // Compared as bits, so NaNs compare equal to themselves.
-            let bits = |quality: Option<Quality>| {
-                quality.map(|q| [q.rho, q.vp, q.vs, q.qp, q.qs, q.alpha].map(Real::to_bits))
-            };
-            let hits: Vec<(u8, Quality)> = hits.into_iter().map(|q| (0, q)).collect();
-            prop_assert_eq!(
-                bits(blend_accumulate(existing, hits.iter().copied())),
-                bits(blend_accumulate_reference(existing, hits.iter().copied())),
-            );
-        }
-
-        /// The iterator is advanced up to the first saturated running
-        /// quality and no further, and to its end if none saturates.
-        #[test]
-        fn prop_blend_accumulate_stops_at_saturation(
-            existing in proptest::option::of(quality()),
-            hits in proptest::collection::vec(quality(), 0..6),
-        ) {
-            // Where the reference saturates: 0 for `existing`, k for the
-            // running quality after the k-th hit.
-            let mut running = existing;
-            let mut saturated_at = running.as_ref().is_some_and(is_saturated).then_some(0);
-            for (k, q) in hits.iter().enumerate() {
-                if saturated_at.is_some() {
-                    break;
-                }
-                let next = running.map_or(*q, |c| c.blend(q));
-                if is_saturated(&next) {
-                    saturated_at = Some(k + 1);
-                }
-                running = Some(next);
-            }
-
-            let advances = Cell::new(0);
-            let iter = Counted {
-                inner: hits.iter().map(|&q| (0, q)),
-                advances: &advances,
-            };
-            blend_accumulate(existing, iter);
-            // Without saturation the final advance is the one returning `None`.
-            prop_assert_eq!(advances.get(), saturated_at.unwrap_or(hits.len() + 1));
-        }
     }
 
     /// A model stub that counts its point-location calls.

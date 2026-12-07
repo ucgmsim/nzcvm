@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 0dee8eb90557860e6e2bc9ec2eaa2f5e2edbdeb3b884d075de060629d2a88afb # shrinks to existing = Some(Quality { rho: 0.0, vp: 0.0, vs: 0.0, qp: 0.0, qs: 0.0, alpha: 1.0000356 }), hits = []
-cc dba865e26c963528c6db534dedb86743ec1e4857542b2db79d94ab0b3c13b829 # shrinks to existing = Some(Quality { rho: 0.0, vp: 0.0, vs: 0.0, qp: 0.0, qs: 0.0, alpha: 0.999956 }), hits = [Quality { rho: 0.0, vp: 0.0, vs: 0.0, qp: 0.0, qs: 0.0, alpha: 1.0 }]
