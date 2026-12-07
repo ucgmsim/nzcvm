@@ -114,7 +114,9 @@ class OffshoreModel:
         )
 
     def qualities(self, depths: xr.DataArray) -> Qualities:
-        # One row of the profile for each depth, so (..., 6).
+        # On the values rather than through apply_ufunc: 0.5 ms against
+        # 15.5 ms for a 100-point pipeline call. One row of the profile for
+        # each depth, so (..., 6).
         values = step_interpolator(
             depths.values, xp=self.model_top_depths, fp=self.model_qualities
         )

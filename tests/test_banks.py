@@ -112,7 +112,7 @@ def test_main_applies_taper_inside_mask_and_full_values_outside(
     vs_bpv_top = (
         banks.VS0 + (banks.VS_DEPTH - banks.VS0) * (dem_depth / banks.VS30_TAPER_DEPTH)
     ) * 1000.0
-    expected = ely_taper._ely_vs_profile(
+    expected = ely_taper.ely_vs_components(
         depth=xr.DataArray(bpv_depth),
         vs30=xr.DataArray(vs_bpv_top),
         vp_at_z_t=xr.DataArray(vp_full),
