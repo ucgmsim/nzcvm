@@ -118,7 +118,7 @@ class OffshoreModel:
         # 15.5 ms for a 100-point pipeline call. One row of the profile for
         # each depth, so (..., 6).
         values = step_interpolator(
-            depths.values, xp=self.model_top_depths, fp=self.model_qualities
+            depths.to_numpy(), xp=self.model_top_depths, fp=self.model_qualities
         )
         return make_qualities(
             {name: values[..., column] for column, name in enumerate(COMPONENTS)},

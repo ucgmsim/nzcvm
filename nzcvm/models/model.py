@@ -587,14 +587,13 @@ class ModelTree:
         # so broadcasting and aligning them wouldn't change anything. Skipping
         # both, and apply_ufunc, takes a 100-point query from 4.58 ms to
         # 292 µs, against 64 µs for the raw query.
-        layout = x.coords.variables if isinstance(x, xr.DataArray) else {}
+        layout = x.coords.variables
         share_layout = all(
-            isinstance(array, xr.DataArray)
-            and array.dims == x.dims
+            array.dims == x.dims
             and array.shape == x.shape
             and array.coords.variables.keys() == layout.keys()
             and all(array.coords.variables[name] is layout[name] for name in layout)
-            for array in (x, y, z, depth)
+            for array in (y, z, depth)
         )
         coords = x.coords
         if not share_layout:
