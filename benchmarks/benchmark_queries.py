@@ -7,10 +7,14 @@ basins. The groups are:
 
 ``points/``
     The point-query workflow: ``surface.transform`` for the ground under
-    each point, :func:`~nzcvm.grids.points.points_grid`, then the pipeline.
-    A small call shows the fixed cost per call. Large calls of random points
-    at mixed depths, of random points all below the Ely taper and the
-    offshore model, and of a curved fault surface show the cost per point.
+    each point, :func:`~nzcvm.grids.points.points_grid`, which finds the
+    ground again, then the pipeline. A small call shows the fixed cost per
+    call. Large calls of random points at mixed depths, of random points all
+    below the Ely taper and the offshore model, and of a curved fault surface
+    show the cost per point. The ``at_depth`` cases make the same calls
+    through :func:`~nzcvm.grids.points.points_at_depth`, which finds the
+    ground once, on the lazily opened DEM and on the DEM with the model's
+    footprint held in memory (``at_depth_held``).
 ``micro/``
     The xarray wrappers around the Rust hot loops: ``qualities.blend``,
     ``QualitiesSchema`` and ``make_qualities`` construction and
@@ -20,7 +24,8 @@ basins. The groups are:
     shuffled order, and on points inside and outside the basins.
 ``surface/``
     ``Surface.transform`` on the lazily opened DEM, in many small batches
-    and in one large one, with an in-memory surface for reference.
+    and in one large one, on the DEM with the model's footprint held in
+    memory, and on an in-memory surface for reference.
 ``grid/``
     The pipeline on one realistic chunk of a regular grid.
 ``generate/``
@@ -59,7 +64,7 @@ from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.grids.grid import ColumnSubset, Grid
-from nzcvm.grids.points import points_grid
+from nzcvm.grids.points import points_at_depth, points_grid
 from nzcvm.layers.core import Layer
 from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.model import ModelTree
@@ -151,6 +156,11 @@ def _pipeline() -> Layer:
 @functools.cache
 def _dem() -> Surface:
     return Surface.load(_root() / "dem.zarr")
+
+
+@functools.cache
+def _held_dem() -> Surface:
+    return _dem().hold(_velocity_model().geometry.bounds)
 
 
 @functools.cache
@@ -247,26 +257,44 @@ def _point_query(kind: str) -> Callable[[], Qualities]:
     return run
 
 
+def _point_query_at_depth(kind: str, held: bool) -> Callable[[], Qualities]:
+    pipeline, points = _pipeline(), _points(kind)
+    surface = _held_dem() if held else _dem()
+
+    def run() -> Qualities:
+        grid = points_at_depth(points.x, points.y, points.depth, surface, NZTM)
+        return pipeline(grid)
+
+    return run
+
+
 def _points_cases() -> list[Case]:
-    return [
-        Case("points/build_pipeline", lambda: _build, repeat=3),
-        Case(
-            f"points/pipeline[small_{SMALL}]",
-            lambda: _point_query("small"),
-            repeat=20,
-            points=SMALL,
-        ),
-        *(
+    cases = [Case("points/build_pipeline", lambda: _build, repeat=3)]
+    calls = {
+        "pipeline": _point_query,
+        "at_depth": functools.partial(_point_query_at_depth, held=False),
+        "at_depth_held": functools.partial(_point_query_at_depth, held=True),
+    }
+    for call, query in calls.items():
+        cases += [
             Case(
-                f"points/pipeline[{kind}_1e5]",
-                functools.partial(_point_query, kind),
-                repeat=5,
-                points=LARGE,
-                memory=True,
-            )
-            for kind in ("mixed", "deep", "fault")
-        ),
-    ]
+                f"points/{call}[small_{SMALL}]",
+                functools.partial(query, "small"),
+                repeat=20,
+                points=SMALL,
+            ),
+            *(
+                Case(
+                    f"points/{call}[{kind}_1e5]",
+                    functools.partial(query, kind),
+                    repeat=5,
+                    points=LARGE,
+                    memory=True,
+                )
+                for kind in ("mixed", "deep", "fault")
+            ),
+        ]
+    return cases
 
 
 # ---------------------------------------------------------------------------
@@ -348,8 +376,8 @@ def _basin_points(n: int, inside: bool, seed: int = 6) -> Points:
 
     Inside, each point lies within 90% of a basin's outline radius and above
     90% of the sediment thickness there, where the basin overlaps the
-    tomography. Outside, the points lie beyond 110% of every basin's radius
-    and take the same depths, so the two sets differ only in the basins.
+    tomography. Outside, the points lie at the same depths beyond 110% of
+    every basin's radius.
     """
     rng = np.random.default_rng(seed)
     basins = list(synthetic.BASINS.values())
@@ -495,12 +523,12 @@ def _micro_cases() -> list[Case]:
 BATCHES = 100
 
 
-def _transform(batches: int, in_memory: bool) -> Callable[[], None]:
-    surface = (
-        Surface.from_dataset(xr.open_zarr(_root() / "dem.zarr").load())
-        if in_memory
-        else _dem()
-    )
+def _in_memory_dem() -> Surface:
+    return Surface.from_dataset(xr.open_zarr(_root() / "dem.zarr").load())
+
+
+def _transform(batches: int, read: Callable[[], Surface]) -> Callable[[], None]:
+    surface = read()
     points = _random_points(LARGE, MIXED_DEPTHS, seed=4)
     xs = np.array_split(points.x[: batches * SMALL if batches > 1 else LARGE], batches)
     ys = np.array_split(points.y[: batches * SMALL if batches > 1 else LARGE], batches)
@@ -513,24 +541,26 @@ def _transform(batches: int, in_memory: bool) -> Callable[[], None]:
 
 
 def _surface_cases() -> list[Case]:
+    surfaces = {"lazy": _dem, "held": _held_dem, "in_memory": _in_memory_dem}
     return [
-        Case(
-            f"surface/transform[lazy_{BATCHES}x{SMALL}]",
-            functools.partial(_transform, BATCHES, False),
-            repeat=5,
-            points=BATCHES * SMALL,
+        *(
+            Case(
+                f"surface/transform[{how}_{BATCHES}x{SMALL}]",
+                functools.partial(_transform, BATCHES, surfaces[how]),
+                repeat=5,
+                points=BATCHES * SMALL,
+            )
+            for how in ("lazy", "held")
         ),
-        Case(
-            "surface/transform[lazy_1x1e5]",
-            functools.partial(_transform, 1, False),
-            repeat=5,
-            points=LARGE,
-        ),
-        Case(
-            "surface/transform[in_memory_1x1e5]",
-            functools.partial(_transform, 1, True),
-            repeat=5,
-            points=LARGE,
+        *(
+            Case(
+                f"surface/transform[{how}_1x1e5]",
+                functools.partial(_transform, 1, read),
+                repeat=5,
+                points=LARGE,
+                memory=True,
+            )
+            for how, read in surfaces.items()
         ),
     ]
 

@@ -113,7 +113,7 @@ def test_fills_the_schema(topography: Surface) -> None:
     assert np.isnan(grid.attrs["resolution"])
     assert np.isnan(grid[Coordinate.NOMINAL_DEPTH]).all()
     assert grid.attrs["geometry"].equals(
-        shapely.MultiPoint(np.column_stack((POINTS_X, POINTS_Y)))
+        shapely.box(POINTS_X.min(), POINTS_Y.min(), POINTS_X.max(), POINTS_Y.max())
     )
     # Christchurch, give or take.
     assert grid.attrs["origin_lon"] == pytest.approx(172.6, abs=0.2)

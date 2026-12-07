@@ -5,11 +5,12 @@ point-query interpolation, used to convert depth-below-surface coordinates
 into absolute elevations.
 
 A :class:`SurfaceGrid` holds values on a regular latitude/longitude grid
-projected into NZTM, interpolated bilinearly. :func:`read_surface_file` reads
+projected by :data:`TRANSFORMER`, interpolated bilinearly. :func:`read_surface_file` reads
 one from a modeller-style HDF5 surface file, which holds 1-D ``latitude`` and
 ``longitude`` axes and 2-D scalar datasets indexed ``(latitude, longitude)``.
 """
 
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -38,6 +39,37 @@ logger = logging.getLogger(__name__)
 #: outside a :class:`Surface`.
 OUTSIDE_TOLERANCE = 1e-9
 
+#: The most nodes a lazily indexed surface reads as one block for a query, or
+#: :data:`SLICE_READ_NODES_PER_POINT` per point of the query if that's more:
+#: 4 MiB of float32, or 64 B a point.  Above it, a pointwise selection reads
+#: only the chunks holding a corner.  On the real DEM the block read takes
+#: 160k points in a 40 x 15 km strip from 124 ms to 46 ms, and the pointwise
+#: selection keeps 1e5 points scattered over 120 km at 94 ms.
+SLICE_READ_NODES = 1 << 20
+#: See :data:`SLICE_READ_NODES`.
+SLICE_READ_NODES_PER_POINT = 16
+
+
+@dataclass(frozen=True)
+class HeldNodes:
+    """A block of a surface's nodes, held in memory.
+
+    Gathering corners from it, rather than through xarray's pointwise
+    selection on the store, takes 1e5 points scattered over 120 km of the
+    real DEM from 97 ms to 32 ms, and 100 points from 20.5 ms to 0.3 ms.
+
+    Attributes
+    ----------
+    values :
+        ``z(y, x)`` at the block's nodes, read-only.
+    y0, x0 :
+        Index, along each axis of the surface, of the block's first node.
+    """
+
+    values: np.ndarray
+    y0: int
+    x0: int
+
 
 @dataclass
 class Surface:
@@ -48,16 +80,24 @@ class Surface:
     depth-below-surface coordinates to absolute elevations.
 
     A query maps its points into the surface's frame and finds each one's
-    cell from the coordinate indexes, then gathers the cell's corners with
-    one pointwise selection and interpolates bilinearly. A surface from
-    :meth:`load` is lazily indexed: the selection reads only the chunks
-    holding those corners.
+    cell from the coordinate indexes.  It then interpolates bilinearly
+    between the cell's corners.
+
+    A surface from :meth:`load` is lazily indexed.  A query reads its
+    corners from the store again, decompressing each chunk it touches.  It
+    reads them as one block spanning the query's cells when that block is
+    small (see :data:`SLICE_READ_NODES`), or else as one pointwise
+    selection, which reads only the chunks holding a corner.  :meth:`hold`
+    reads a window of a lazy surface into memory once, so that queries
+    inside it don't read the store.
     """
 
     #: ``z(y, x)`` with increasing 1-D frame coordinates.
     values: xr.DataArray
-    #: The affine map from NZTM into the frame, as a 2 x 3 matrix.
+    #: The affine map from the projected CRS into the frame, as a 2 x 3 matrix.
     frame: np.ndarray
+    #: Nodes kept in memory by :meth:`hold`, or ``None``.
+    held: HeldNodes | None = field(default=None, repr=False)
 
     @classmethod
     def from_dataset(cls, mesh: xr.Dataset) -> Self:
@@ -89,18 +129,63 @@ class Surface:
         dataset = xr.open_dataset(path, engine="zarr", chunks=None, cache=False)
         return cls.from_dataset(dataset)
 
+    def hold(self, bounds: tuple[float, float, float, float] | None = None) -> Self:
+        """This surface with the nodes covering *bounds* held in memory.
+
+        A query gathers the corners of cells inside the window from memory,
+        and reads only the rest from the store, so it gives the same values
+        at every point as it did before.  This reads the window once, and it
+        never changes, so any number of threads can query the surface
+        at once.
+
+        Parameters
+        ----------
+        bounds :
+            ``(xmin, ymin, xmax, ymax)`` in the projected CRS, such as a geometry's
+            ``bounds``.  The window spans the cells holding the box's
+            points, and a node more on each side.  If ``None``, hold every
+            node.
+
+        Returns
+        -------
+        Surface
+            A new surface over the same values, holding the window.  The
+            window takes the surface's item size per node: for the 30 m
+            float32 DEM, about 64 MiB for a box 120 km square.  This
+            surface comes back unchanged if *bounds* has no finite corner,
+            as an empty geometry's don't.
+        """
+        z = self.values
+        if bounds is None:
+            rows = columns = slice(0, None)
+        else:
+            x_min, y_min, x_max, y_max = bounds
+            frame_x, frame_y = self.to_frame(
+                np.array([x_min, x_max, x_min, x_max], dtype=np.float64),
+                np.array([y_min, y_min, y_max, y_max], dtype=np.float64),
+            )
+            columns = _node_window(z.indexes["x"].to_numpy(), frame_x)
+            rows = _node_window(z.indexes["y"].to_numpy(), frame_y)
+            if columns.stop == columns.start or rows.stop == rows.start:
+                return self
+        values = np.ascontiguousarray(z.isel(y=rows, x=columns).values)
+        values.flags.writeable = False
+        return dataclasses.replace(
+            self, held=HeldNodes(values, rows.start, columns.start)
+        )
+
     def to_frame(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """NZTM points ``(x, y)`` in the surface's frame."""
+        """Projected points ``(x, y)`` in the surface's frame."""
         frame_x, frame_y = self.frame @ np.stack([x, y, np.ones_like(x)])
         return frame_x, frame_y
 
     def from_frame(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Frame points ``(x, y)`` in NZTM."""
+        """Frame points ``(x, y)`` in the projected CRS."""
         linear, offset = self.frame[:, :2], self.frame[:, 2]
-        nztm_x, nztm_y = np.linalg.solve(
+        projected_x, projected_y = np.linalg.solve(
             linear, np.stack([x - offset[0], y - offset[1]])
         )
-        return nztm_x, nztm_y
+        return projected_x, projected_y
 
     def __dask_tokenize__(self) -> object:
         """A token for dask that doesn't read the surface.
@@ -119,7 +204,7 @@ class Surface:
 
     @property
     def corners(self) -> np.ndarray:
-        """``(4, 2)`` NZTM positions of the grid's corner nodes."""
+        """``(4, 2)`` projected positions of the grid's corner nodes."""
         x, y = self.values.x.values, self.values.y.values
         frame_x = np.array([x[0], x[-1], x[0], x[-1]])
         frame_y = np.array([y[0], y[0], y[-1], y[-1]])
@@ -186,7 +271,13 @@ class Surface:
             lower = np.clip(
                 index.get_indexer(position, method="pad"), 0, len(nodes) - 2
             )
-            fraction = (position - nodes[lower]) / (nodes[lower + 1] - nodes[lower])
+            # (position - start) / (end - start), in place in position, a
+            # temporary of this call's. See the weights below for why.
+            start = nodes[lower]
+            fraction = np.subtract(position, start, out=position)
+            span = nodes[lower + 1]
+            span -= start
+            fraction /= span
             return lower, fraction
 
         ix, tx = cell("x", frame_x)
@@ -197,23 +288,63 @@ class Surface:
             | (ty < -OUTSIDE_TOLERANCE)
             | (ty > 1 + OUTSIDE_TOLERANCE)
         )
-        tx, ty = np.clip(tx, 0.0, 1.0), np.clip(ty, 0.0, 1.0)
-        corners = (
-            self.values.isel(
-                x=xr.DataArray(np.concatenate([ix, ix + 1, ix, ix + 1]), dims="point"),
-                y=xr.DataArray(np.concatenate([iy, iy, iy + 1, iy + 1]), dims="point"),
+        np.clip(tx, 0.0, 1.0, out=tx)
+        np.clip(ty, 0.0, 1.0, out=ty)
+
+        held = self.held
+        if held is None:
+            # A small block spanning the cells reads as one basic slice.
+            x0, x1 = int(ix.min()), int(ix.max()) + 2
+            y0, y1 = int(iy.min()), int(iy.max()) + 2
+            limit = max(SLICE_READ_NODES, SLICE_READ_NODES_PER_POINT * ix.size)
+            if (x1 - x0) * (y1 - y0) <= limit:
+                block = self.values.isel(y=slice(y0, y1), x=slice(x0, x1)).values
+                held = HeldNodes(block, y0, x0)
+        if held is None:
+            inside = np.zeros(ix.size, dtype=bool)
+        else:
+            rows, columns = held.values.shape
+            inside = (
+                (ix >= held.x0)
+                & (ix < held.x0 + columns - 1)
+                & (iy >= held.y0)
+                & (iy < held.y0 + rows - 1)
             )
-            .values.reshape(4, -1)
-            .astype(np.float64)
-        )
-        weights = np.stack([(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty])
-        # Leave out a zero-weight corner so a NaN there (no data) doesn't
-        # blank a point on a valid node or on an edge between valid nodes.
-        z = np.where(weights == 0, 0.0, weights * corners).sum(axis=0)
+        if held is not None and inside.all():
+            corners = _gather(held.values, ix - held.x0, iy - held.y0)
+        else:
+            corners = np.empty((4, ix.size), dtype=self.values.dtype)
+            if held is not None:
+                corners[:, inside] = _gather(
+                    held.values, ix[inside] - held.x0, iy[inside] - held.y0
+                )
+            # One pointwise selection, which reads only the chunks with a
+            # corner.
+            jx, jy = ix[~inside], iy[~inside]
+            corners[:, ~inside] = self.values.isel(
+                x=xr.DataArray(np.concatenate([jx, jx + 1, jx, jx + 1]), dims="point"),
+                y=xr.DataArray(np.concatenate([jy, jy, jy + 1, jy + 1]), dims="point"),
+            ).values.reshape(4, -1)
+
+        # The weighted corners go straight into one (4, n) array, with no
+        # stacked weights or np.where copy: transform of 1e5 held points takes
+        # 18 ms against 23.5 ms for the plain expressions.
+        rx, ry = 1 - tx, 1 - ty
+        terms = np.empty((4, tx.size))
+        weight = np.empty_like(tx)
+        for term, corner, (a, b) in zip(
+            terms, corners, ((rx, ry), (tx, ry), (rx, ty), (tx, ty)), strict=True
+        ):
+            np.multiply(a, b, out=weight)
+            np.multiply(weight, corner, out=term)
+            # Leave out a zero-weight corner so a NaN there (no data) doesn't
+            # blank a point on a valid node or on an edge between valid nodes.
+            term[weight == 0] = 0.0
+        z = terms.sum(axis=0)
         if not extrapolate:
             z[outside] = np.nan
         logger.debug("Query complete.")
-        return z.reshape(x.shape).astype(dtype)
+        return z.reshape(x.shape).astype(dtype, copy=False)
 
     def __rich_console__(
         self, _console: Console, _options: ConsoleOptions
@@ -232,6 +363,63 @@ class Surface:
         tree.add(f"Bounds: [X: {x_min:.0f}-{x_max:.0f}, Y: {y_min:.0f}-{y_max:.0f}]")
         tree.add(f"Number of points in surface: {self.n_points:,}")
         yield tree
+
+
+def _node_window(nodes: np.ndarray, position: np.ndarray) -> slice:
+    """The nodes along one axis spanning every *position*, plus one each side.
+
+    The extra node each side keeps a query point that lies on the window's
+    edge inside it, after the frame transform rounds its coordinates
+    differently from the bounds'.
+
+    Parameters
+    ----------
+    nodes :
+        Increasing node coordinates along the axis.
+    position :
+        Frame coordinates along the axis, spanning the window.
+
+    Returns
+    -------
+    slice
+        The window's nodes, with a definite start.  It's empty if no
+        position is finite.
+    """
+    finite = position[np.isfinite(position)]
+    if finite.size == 0:
+        return slice(0, 0)
+    # A query at p interpolates in the cell from its lower node to the next.
+    # Only the outermost positions matter: the window runs from the lower
+    # node of the first's cell to the upper node of the last's, plus one
+    # node each side. With nodes at 0, 1, ..., 7 and positions 1.4,
+    # 3.2 and 4.6, the cells run from node 1 to node 5, and the window is
+    # nodes 0..6, slice(0, 7):
+    #
+    #   position         x        x      x
+    #   node      0----1----2----3----4----5----6----7
+    #   cells          |___________________|
+    #   window    |_____________________________|
+    #
+    # A position past either end of the nodes clips to the edge cell, as
+    # the query clamps it.
+    lower = np.searchsorted(nodes, [finite.min(), finite.max()], side="right") - 1
+    first, last = np.clip(lower, 0, len(nodes) - 2)
+    return slice(max(int(first) - 1, 0), min(int(last) + 3, len(nodes)))
+
+
+def _gather(values: np.ndarray, ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
+    """The ``(4, n)`` corners of the cells with lower corners ``(ix, iy)``.
+
+    The rows are the corners at ``(ix, iy)``, ``(ix + 1, iy)``, ``(ix, iy + 1)``
+    and ``(ix + 1, iy + 1)``, indexed from the first node of 2-D *values*.
+    """
+    corners = np.empty((4, ix.size), dtype=values.dtype)
+    ix1, iy1 = ix + 1, iy + 1
+    corners[0] = values[iy, ix]
+    corners[1] = values[iy, ix1]
+    corners[2] = values[iy1, ix]
+    corners[3] = values[iy1, ix1]
+    return corners
 
 
 @dataclass
@@ -297,7 +485,7 @@ def read_surface_file(
     flip: bool = True,
     bbox: tuple[float, float, float, float] | None = None,
 ) -> SurfaceGrid:
-    """Read one scalar of an HDF5 surface file onto an NZTM grid.
+    """Read one scalar of an HDF5 surface file onto a grid projected by :data:`TRANSFORMER`.
 
     Parameters
     ----------
@@ -361,7 +549,7 @@ def _bbox_frame_range(
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """The x and y ranges, in *surface*'s frame, covering a lat/lon *bbox*."""
     min_lat, max_lat, min_lon, max_lon = bbox
-    # Densified, since a latitude/longitude box curves in NZTM.
+    # Densified, since a latitude/longitude box curves once projected.
     x0, y0, x1, y1 = TRANSFORMER.transform_bounds(
         min_lon, min_lat, max_lon, max_lat, densify_pts=21
     )
@@ -429,7 +617,7 @@ def read_surface_window(
     bbox: tuple[float, float, float, float] | None = None,
     spacing: float | None = None,
 ) -> SurfaceGrid:
-    """Read a surface, as depth (+z down), around *bbox* onto an NZTM grid.
+    """Read a surface, as depth (+z down), around *bbox* onto a projected grid.
 
     A Zarr store contains a surface already stored as depth. This reads the
     window covering the box, started and stopped on whole blocks so blocks
@@ -466,9 +654,9 @@ def read_surface_window(
     if factor > 1:
         z = z.coarsen(x=factor, y=factor, boundary="trim").mean()
     frame_x, frame_y = np.meshgrid(z.x.values, z.y.values)
-    nztm_x, nztm_y = surface.from_frame(frame_x.ravel(), frame_y.ravel())
+    projected_x, projected_y = surface.from_frame(frame_x.ravel(), frame_y.ravel())
     return SurfaceGrid(
-        nztm_x.reshape(frame_x.shape),
-        nztm_y.reshape(frame_x.shape),
+        projected_x.reshape(frame_x.shape),
+        projected_y.reshape(frame_x.shape),
         np.asarray(z.values, dtype=np.float64),
     )

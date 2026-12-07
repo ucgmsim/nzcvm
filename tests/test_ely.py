@@ -15,6 +15,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
+import shapely
 import xarray as xr
 from hypothesis import given
 from hypothesis import strategies as st
@@ -144,6 +145,10 @@ class _Stub(Layer[_StubConfig]):
         return QualitiesSchema.new(**values, alpha=alpha)
 
 
+#: The extent of the Vs30 surface in :func:`vs30_path`, as the layer's geometry.
+VS30_EXTENT = shapely.box(-1000.0, -1000.0, 1000.0, 1000.0)
+
+
 @pytest.fixture(scope="module")
 def vs30_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A constant Vs30 surface over -1000 <= x, y <= 1000 (identity frame)."""
@@ -187,7 +192,8 @@ def _grid(
 
 
 def _layer(vs30_path: Path, stub: _Stub) -> ElyLayer:
-    return ElyLayer(ElyLayerConfig(vs30=vs30_path, depth_t=DEPTH_T), None, stub)
+    config = ElyLayerConfig(vs30=vs30_path, depth_t=DEPTH_T)
+    return ElyLayer(config, VS30_EXTENT, stub)
 
 
 def _column(result: Qualities, i: int, name: str) -> np.ndarray:

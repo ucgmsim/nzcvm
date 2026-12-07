@@ -4,7 +4,8 @@
 so that a pipeline from :func:`~nzcvm.layers.pipeline.build_pipeline` can read
 the model at them, such as on a fault plane.  Every point becomes its own
 column of one sample: the ``i`` axis indexes the points, and ``j`` and ``k``
-each have length one.
+each have length one.  :func:`points_at_depth` does the same for points given
+by their depth below the ground.
 
 A one-sample column has no vertical neighbours, so a layer that reads them
 can't do its job here.  The Backus layer spans zero depth at each point and
@@ -67,7 +68,8 @@ def points_grid(
         never negative.  The grid uses the ``physical`` solver.  Its
         ``nominal_depth`` and ``resolution`` are NaN because the points have
         no spacing, and its origin and bottom-left attributes are the mean
-        and minimum of the points in WGS84.
+        and minimum of the points in WGS84.  Its ``geometry`` is the points'
+        bounding box in *projection*'s CRS.
 
     Raises
     ------
@@ -86,12 +88,71 @@ def points_grid(
     x, y, z = (
         np.ravel(values).astype(np.float32) for values in np.broadcast_arrays(x, y, z)
     )
+    ground = surface.transform(x, y, extrapolate=True)
+    return _lay_out_points(x, y, z, ground, projection, name)
+
+
+def points_at_depth(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    depth: npt.ArrayLike,
+    surface: Surface,
+    projection: Projection,
+    name: str = GRID_NAME,
+) -> Grid:
+    """Lay out points given by their depth below the ground, as :func:`points_grid`.
+
+    This interpolates *surface* once, at *x* and *y* as given, and places
+    each point *depth* below the result.  :func:`points_grid` interpolates
+    it at the points' float32 coordinates instead, so the two grounds can
+    differ by the surface's change over a float32 rounding of the position.
+
+    Parameters
+    ----------
+    x, y :
+        Projected horizontal coordinates of the points, as for
+        :func:`points_grid`.
+    depth :
+        Depth of the points below the ground, in metres.  A negative depth
+        puts a point on the ground.  *x*, *y* and *depth* may take any
+        shapes that broadcast together.
+    surface :
+        Topography, positive down.  A point beyond its edge takes the
+        nearest edge value.
+    projection :
+        The CRS of *x* and *y*.
+    name :
+        Name of the grid.
+
+    Returns
+    -------
+    Grid
+        The points as :func:`points_grid` lays them out, with each point's
+        depth below the ground under it.
+    """
+    x, y = np.broadcast_arrays(x, y)
+    ground = surface.transform(x, y, extrapolate=True)
+    return _lay_out_points(x, y, depth + ground, ground, projection, name)
+
+
+def _lay_out_points(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    z: npt.ArrayLike,
+    ground: npt.ArrayLike,
+    projection: Projection,
+    name: str,
+) -> Grid:
+    """:func:`points_grid` with *ground*, the ground's elevation under each point."""
+    x, y, z, ground = (
+        np.ravel(values).astype(np.float32, copy=False)
+        for values in np.broadcast_arrays(x, y, z, ground)
+    )
     if x.size == 0:
         raise ValueError("A points grid needs at least one point.")
 
-    surface_z = np.asarray(surface.transform(x, y, extrapolate=True), np.float32)
-    z = np.maximum(z, surface_z)
-    depth = z - surface_z
+    z = np.maximum(z, ground)
+    depth = z - ground
 
     # A points grid has no origin of its own, so stand one up from the points
     # for the benefit of the Grid attributes every writer expects.
@@ -113,7 +174,9 @@ def points_grid(
         name=name,
         resolution=np.nan,
         solver=Solver.PHYSICAL.value,
-        geometry=shapely.MultiPoint(np.column_stack((x, y))),
+        # A box rather than a MultiPoint of every point, which cost more to
+        # build than the rest of the grid and which nothing reads.
+        geometry=shapely.box(x.min(), y.min(), x.max(), y.max()),
         origin_lon=np.float32(origin_lon),
         origin_lat=np.float32(origin_lat),
         azimuth=np.float32(0.0),
