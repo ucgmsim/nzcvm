@@ -34,10 +34,7 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         # memory rather than reading it again for every chunk: at most the
         # whole Vs30 grid, 66 MB. A lookup outside the window still reads
         # the store.
-        vs30 = Surface.load(config.vs30)
-        if geometry is not None:
-            vs30 = vs30.hold(geometry.bounds)
-        self.interpolator = vs30
+        self.interpolator = Surface.load(config.vs30).hold(geometry.bounds)
 
     def __call__(
         self,
