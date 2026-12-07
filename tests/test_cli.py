@@ -1,9 +1,10 @@
 """Command-line smoke tests.
 
 These tests check that every top-level subcommand accepts ``--help`` and
-exits cleanly (exit code 0), and that commands reject out-of-range options
-as usage errors before any work starts.  These tests don't read a data file
-or load a model configuration.
+exits cleanly (exit code 0), that commands reject out-of-range options
+as usage errors before any work starts, and that a config that doesn't parse
+is reported.  These tests don't read a data file or load a model
+configuration.
 """
 
 import re
@@ -68,3 +69,11 @@ def test_convert_tiff_rejects_non_positive_downsample(
     )
     assert result.exit_code == 2
     assert "--downsample" in plain(result.output)
+
+
+def test_generate_prints_config_syntax_errors(tmp_path: Path) -> None:
+    config = tmp_path / "broken.toml"
+    config.write_text("[[layers]\ntype = 'query'\n")
+    result = runner.invoke(app, ["generate", str(config), str(tmp_path / "out")])
+    assert result.exit_code == 1
+    assert "Syntax Error" in plain(result.output)
