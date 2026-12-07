@@ -55,3 +55,25 @@ jobs:
         run: |
           uv run --dev python benchmarks/benchmark_generate.py \
             >> $GITHUB_STEP_SUMMARY
+
+      # benchmarks/_synthetic.py builds the synthetic data root with
+      # `just synthetic`.
+      - name: Install just
+        uses: extractions/setup-just@v3
+
+      - name: Layer pipeline benchmarks
+        env:
+          SETUPTOOLS_RUST_CARGO_PROFILE: release
+          NZCVM_SYNTHETIC_ROOT: ${{ runner.temp }}/synthetic
+        run: |
+          uv run --dev python benchmarks/benchmark_queries.py \
+            --json benchmark_queries.json >> $GITHUB_STEP_SUMMARY
+
+      # Saved so a later branch can compare against these numbers with
+      # `benchmark_queries.py --compare`, though only against a run on the
+      # same kind of runner.
+      - name: Upload layer pipeline results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-queries
+          path: benchmark_queries.json
