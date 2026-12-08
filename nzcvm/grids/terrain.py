@@ -18,6 +18,7 @@ from typing import Any, Self
 import dask
 import numpy as np
 import xarray as xr
+from pyproj import CRS
 
 from nzcvm import coordinates
 from nzcvm.config.grids.model import Model
@@ -214,7 +215,7 @@ class TerrainSurface:
     maximum: float
 
     @classmethod
-    def load(cls, frame: Frame, path: Path) -> Self:
+    def load(cls, frame: Frame, path: Path, crs: CRS) -> Self:
         """Evaluate the surface at *path* on *frame* and persist it.
 
         Parameters
@@ -223,14 +224,23 @@ class TerrainSurface:
             Horizontal footprint to evaluate on.
         path :
             Topographic surface file.
+        crs :
+            The projected CRS of *frame*'s coordinates.
 
         Returns
         -------
         Self
             The persisted surface and its range.
+
+        Raises
+        ------
+        ValueError
+            If *crs* isn't the surface's CRS.
         """
+        surface = Surface.load(path)
+        surface.check_crs(crs)
         x, y = frame.coordinates()
-        values = helpers.compute_surface_elevation(Surface.load(path), x, y)
+        values = helpers.compute_surface_elevation(surface, x, y)
         # Persisting is a 2D cost, small next to the 3D model, and avoids
         # evaluating the surface again for every block and every output array.
         values = values.persist()

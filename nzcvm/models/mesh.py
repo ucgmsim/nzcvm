@@ -249,8 +249,12 @@ class StructuredMesh(xr.Dataset):
     __slots__ = ()
 
 
-#: The frame of an upright raster in NZTM: its ``x`` and ``y`` are NZTM's.
+#: The frame of an upright raster: its ``x`` and ``y`` are its CRS's.
 UPRIGHT_FRAME = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+#: The CRS of a surface that doesn't record one: NZTM2000.  Every surface
+#: store written before surfaces recorded their CRS is in it.
+DEFAULT_SURFACE_CRS = "EPSG:2193"
 
 
 @dataclass
@@ -258,10 +262,12 @@ class StructuredMeshSchema(AsDataset):
     """A surface sampled on a grid that's regular in its own frame.
 
     1-D coordinates in the surface's frame index ``z`` as ``(y, x)``.
-    ``frame = [a, b, c, d, e, f]`` maps an NZTM point ``(X, Y)`` into it:
-    ``x = a X + b Y + c`` and ``y = d X + e Y + f``. An upright raster in
-    NZTM uses :data:`UPRIGHT_FRAME`; a rotated one rotates query points into
-    its frame. Build one with :func:`surface_mesh`.
+    ``frame = [a, b, c, d, e, f]`` maps a point ``(X, Y)`` in the projected
+    CRS ``crs`` into it: ``x = a X + b Y + c`` and ``y = d X + e Y + f``.
+    An upright raster uses :data:`UPRIGHT_FRAME`; a rotated one rotates
+    query points into its frame. ``crs`` is an authority string, such as
+    ``"EPSG:2193"``, as :meth:`pyproj.CRS.to_string` gives. A store without
+    it is in :data:`DEFAULT_SURFACE_CRS`. Build one with :func:`surface_mesh`.
     """
 
     z: Data[tuple[Y, X], np.float32]
@@ -271,6 +277,7 @@ class StructuredMeshSchema(AsDataset):
 
     name: Attr[str]
     frame: Attr[list[float]]
+    crs: Attr[str] = DEFAULT_SURFACE_CRS
 
     __dataoptions__ = DataOptions(StructuredMesh)
 
@@ -286,6 +293,7 @@ def surface_mesh(
     x: Any,
     y: Any,
     frame: tuple[float, ...] = UPRIGHT_FRAME,
+    crs: str = DEFAULT_SURFACE_CRS,
 ) -> StructuredMesh:
     """Build a :class:`StructuredMesh` from its values and frame coordinates.
 
@@ -298,8 +306,11 @@ def surface_mesh(
     x, y :
         1-D coordinates of the columns and rows, in the surface's frame.
     frame :
-        The affine map from NZTM into the frame (see
+        The affine map from *crs* into the frame (see
         :class:`StructuredMeshSchema`).
+    crs :
+        The projected CRS the frame maps from, as an authority string such
+        as ``"EPSG:2193"``.
 
     Returns
     -------
@@ -312,6 +323,7 @@ def surface_mesh(
         x=np.asarray(x, dtype=np.float64),
         name=name,
         frame=[float(v) for v in frame],
+        crs=crs,
     )
 
 

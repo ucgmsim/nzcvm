@@ -48,7 +48,7 @@ def build_sw4(config: SW4GridConfig) -> dict[str, Grid]:
     logger = logging.getLogger(__name__)
     logger.info(f"Geometry: {shapely.to_geojson(geometry_wgs)}")
 
-    surface = terrain.TerrainSurface.load(frame, config.surface)
+    surface = terrain.TerrainSurface.load(frame, config.surface, config.orientation.crs)
     decay = config.terrain_decay(top_refinement.bottom)
 
     grids = {}
