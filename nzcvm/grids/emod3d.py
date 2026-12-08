@@ -29,7 +29,7 @@ def build_emod3d(config: EMOD3DGrid) -> dict[str, Grid]:
     frame = terrain.Frame.new(
         config.orientation, config.nx, config.ny, resolution, config.chunks
     )
-    surface = terrain.TerrainSurface.load(frame, config.surface)
+    surface = terrain.TerrainSurface.load(frame, config.surface, config.orientation.crs)
 
     levels = np.arange(config.nz) * resolution
     decay = config.terrain_decay(float(levels[-1]))

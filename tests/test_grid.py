@@ -420,3 +420,16 @@ class TestRegularDepthAxis:
     def test_thickness_below_resolution_z_rejected(self, flat_surface: Path) -> None:
         with pytest.raises(ValueError, match="at least resolution_z"):
             _regular_config(flat_surface, thickness=10.0, resolution_z=30.0)
+
+
+@_BUILDERS
+def test_a_surface_in_another_crs_is_refused(tmp_path: Path, make_config) -> None:
+    """A grid in NZTM won't query a surface in UTM 60S."""
+    n = 8
+    nodes = np.linspace(0.0, 1.0e6, n)
+    path = tmp_path / "utm.zarr"
+    surface_mesh(
+        "utm", np.zeros((n, n), dtype=np.float32), nodes, nodes, crs="EPSG:32760"
+    ).to_zarr(path)
+    with pytest.raises(ValueError, match=r"2193.*32760"):
+        build_grids_from_config(make_config(path))

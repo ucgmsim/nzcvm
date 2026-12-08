@@ -5,7 +5,7 @@ point-query interpolation, used to convert depth-below-surface coordinates
 into absolute elevations.
 
 A :class:`SurfaceGrid` holds values on a regular latitude/longitude grid
-projected by :data:`TRANSFORMER`, interpolated bilinearly. :func:`read_surface_file` reads
+projected into a projected CRS, interpolated bilinearly. :func:`read_surface_file` reads
 one from a modeller-style HDF5 surface file, which holds 1-D ``latitude`` and
 ``longitude`` axes and 2-D scalar datasets indexed ``(latitude, longitude)``.
 """
@@ -24,6 +24,7 @@ import xarray as xr
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.tree import Tree
 
+from nzcvm.models.mesh import DEFAULT_SURFACE_CRS
 from nzcvm.nzcvm import (  # ty: ignore[unresolved-import]
     StructuredGrid,
     structured_grid,
@@ -31,7 +32,6 @@ from nzcvm.nzcvm import (  # ty: ignore[unresolved-import]
 
 DEFAULT_TOLERANCE = 1e-4
 
-TRANSFORMER = pyproj.Transformer.from_crs(4326, 2193, always_xy=True)
 logger = logging.getLogger(__name__)
 
 
@@ -94,8 +94,10 @@ class Surface:
 
     #: ``z(y, x)`` with increasing 1-D frame coordinates.
     values: xr.DataArray
-    #: The affine map from the projected CRS into the frame, as a 2 x 3 matrix.
+    #: The affine map from :attr:`crs` into the frame, as a 2 x 3 matrix.
     frame: np.ndarray
+    #: The projected CRS that :attr:`frame` maps from.
+    crs: pyproj.CRS = field(default_factory=lambda: pyproj.CRS(DEFAULT_SURFACE_CRS))
     #: Nodes kept in memory by :meth:`hold`, or ``None``.
     held: HeldNodes | None = field(default=None, repr=False)
 
@@ -109,7 +111,9 @@ class Surface:
                 z = z.isel({axis: slice(None, None, -1)})
         # The frame acts on (X, Y, 1).
         frame = np.asarray(mesh.attrs["frame"], dtype=np.float64).reshape(2, 3)
-        return cls(z, frame)
+        # A store written before surfaces recorded their CRS is in NZTM.
+        crs = pyproj.CRS(mesh.attrs.get("crs", DEFAULT_SURFACE_CRS))
+        return cls(z, frame, crs)
 
     @classmethod
     def load(cls, path: Path) -> Self:
@@ -173,6 +177,27 @@ class Surface:
         return dataclasses.replace(
             self, held=HeldNodes(values, rows.start, columns.start)
         )
+
+    def check_crs(self, crs: pyproj.CRS) -> None:
+        """Check that points in *crs* can query this surface.
+
+        Parameters
+        ----------
+        crs :
+            The CRS of the query points.
+
+        Raises
+        ------
+        ValueError
+            If *crs* isn't this surface's CRS.  Query points aren't
+            reprojected.
+        """
+        if pyproj.CRS(crs) != self.crs:
+            raise ValueError(
+                f"Points in {pyproj.CRS(crs).to_string()} can't query a surface "
+                f"in {self.crs.to_string()}: the grid's projection must be the "
+                "surface's CRS."
+            )
 
     def to_frame(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Projected points ``(x, y)`` in the surface's frame."""
@@ -484,8 +509,9 @@ def read_surface_file(
     scalar_key: str = "elevation",
     flip: bool = True,
     bbox: tuple[float, float, float, float] | None = None,
+    crs: pyproj.CRS | str = DEFAULT_SURFACE_CRS,
 ) -> SurfaceGrid:
-    """Read one scalar of an HDF5 surface file onto a grid projected by :data:`TRANSFORMER`.
+    """Read one scalar of an HDF5 surface file onto a grid projected into *crs*.
 
     Parameters
     ----------
@@ -499,11 +525,14 @@ def read_surface_file(
     bbox : tuple of float, optional
         ``(min_lat, max_lat, min_lon, max_lon)``. If given, read only the
         nodes inside it. A box that misses the grid reads the whole file.
+    crs : pyproj.CRS or str
+        Projected CRS to project the nodes into.  Defaults to NZTM2000.
 
     Returns
     -------
     SurfaceGrid
-        The values, indexed ``(latitude, longitude)``, at projected nodes.
+        The values, indexed ``(latitude, longitude)``, at nodes projected
+        into *crs*.
     """
     with h5py.File(surface_path, "r") as f:
         latitude = f["latitude"][:]
@@ -527,7 +556,7 @@ def read_surface_file(
         values = -values
 
     lon_grid, lat_grid = np.meshgrid(longitude, latitude)
-    x, y = TRANSFORMER.transform(lon_grid, lat_grid)
+    x, y = _from_wgs84(crs).transform(lon_grid, lat_grid)
     return SurfaceGrid(x, y, values)
 
 
@@ -544,13 +573,18 @@ def median_spacing(grid: SurfaceGrid) -> float:
     return float(np.median(steps))
 
 
+def _from_wgs84(crs: pyproj.CRS | str) -> pyproj.Transformer:
+    """A transformer from WGS84 longitude and latitude into *crs*."""
+    return pyproj.Transformer.from_crs(4326, crs, always_xy=True)
+
+
 def _bbox_frame_range(
     surface: Surface, bbox: tuple[float, float, float, float]
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """The x and y ranges, in *surface*'s frame, covering a lat/lon *bbox*."""
     min_lat, max_lat, min_lon, max_lon = bbox
     # Densified, since a latitude/longitude box curves once projected.
-    x0, y0, x1, y1 = TRANSFORMER.transform_bounds(
+    x0, y0, x1, y1 = _from_wgs84(surface.crs).transform_bounds(
         min_lon, min_lat, max_lon, max_lat, densify_pts=21
     )
     frame_x, frame_y = surface.to_frame(

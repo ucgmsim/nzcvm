@@ -74,7 +74,7 @@ def points_grid(
     Raises
     ------
     ValueError
-        If there are no points.
+        If there are no points, or *projection*'s CRS isn't *surface*'s.
 
     Examples
     --------
@@ -85,6 +85,7 @@ def points_grid(
         qualities = pipeline(grid)
         vs = qualities.vs.values.reshape(np.broadcast_shapes(*map(np.shape, (x, y, z))))
     """
+    surface.check_crs(projection.crs)
     x, y, z = (
         np.ravel(values).astype(np.float32) for values in np.broadcast_arrays(x, y, z)
     )
@@ -129,7 +130,13 @@ def points_at_depth(
     Grid
         The points as :func:`points_grid` lays them out, with each point's
         depth below the ground under it.
+
+    Raises
+    ------
+    ValueError
+        If there are no points, or *projection*'s CRS isn't *surface*'s.
     """
+    surface.check_crs(projection.crs)
     x, y = np.broadcast_arrays(x, y)
     ground = surface.transform(x, y, extrapolate=True)
     return _lay_out_points(x, y, depth + ground, ground, projection, name)

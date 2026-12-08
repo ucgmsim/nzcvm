@@ -52,6 +52,7 @@ def build_regular(config: RegularGridConfig) -> dict[str, Grid]:
     min_lon, min_lat = orientation.to_wgs84.transform(min_x, min_y)
 
     topographic_surface = Surface.load(config.surface)
+    topographic_surface.check_crs(orientation.crs)
     z_surface = helpers.compute_surface_elevation(
         topographic_surface,
         x_phys,

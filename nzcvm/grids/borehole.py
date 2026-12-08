@@ -211,6 +211,7 @@ def build_borehole(config: BoreholeGridConfig) -> dict[str, Grid]:
     )
 
     topographic_surface = Surface.load(config.surface)
+    topographic_surface.check_crs(config.projection.crs)
     z_surface = helpers.compute_surface_elevation(
         topographic_surface,
         x_phys,
