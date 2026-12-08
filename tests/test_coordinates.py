@@ -18,10 +18,49 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import xarray as xr
 from hypothesis import given
 from hypothesis import strategies as st
+from pyproj import Transformer
 
-from nzcvm.coordinates import apply_affine_transform, reflect_x, scale, translate
+from nzcvm.coordinates import (
+    affine,
+    apply_affine_transform,
+    crs_transform,
+    reflect_x,
+    scale,
+    translate,
+)
+
+# ---------------------------------------------------------------------------
+# affine
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_affine_embeds_linear_part_and_preserves_dtype(dtype: type) -> None:
+    """affine() lifts an n×n matrix into an (n+1)×(n+1) homogeneous matrix.
+
+    The linear block is copied verbatim, the translation column is zero, the
+    bottom row is ``[0, ..., 0, 1]`` and the dtype of the input is kept, so a
+    float32 rotation stays a float32 :data:`Affine`.
+    """
+    m = np.array([[0.0, -1.0], [1.0, 0.0]], dtype=dtype)
+    aff = affine(m)
+    assert aff.dtype == dtype
+    np.testing.assert_array_equal(
+        aff, np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    )
+
+
+def test_affine_3d_rotation_is_4x4_and_rotates_points() -> None:
+    c, s = np.cos(np.pi / 6), np.sin(np.pi / 6)
+    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+    aff = affine(rot)
+    assert aff.shape == (4, 4)
+    assert aff.dtype == np.float32
+    np.testing.assert_allclose(aff @ np.array([1.0, 0.0, 5.0, 1.0]), [c, s, 5.0, 1.0])
+
 
 # ---------------------------------------------------------------------------
 # translate
@@ -85,6 +124,16 @@ def test_scale_3d_encodes_factors(sx: float, sy: float, sz: float) -> None:
     assert S[0, 0] == np.float32(sx)
     assert S[1, 1] == np.float32(sy)
     assert S[2, 2] == np.float32(sz)
+
+
+def test_scale_defaults_are_identity() -> None:
+    """Omitted scale factors default to 1, i.e. leave that axis unchanged."""
+    np.testing.assert_array_equal(scale(), np.eye(3, dtype=np.float32))
+    S = scale(sy=2.0)
+    assert float(S[0, 0]) == 1.0
+    assert float(S[1, 1]) == 2.0
+    S3 = scale(sz=4.0)
+    np.testing.assert_array_equal(S3, np.diag([1.0, 1.0, 4.0, 1.0]))
 
 
 def test_scale_2d_off_diagonal_is_zero() -> None:
@@ -197,3 +246,75 @@ def test_composition_matches_successive_application(
     composed = _apply(A @ B, x, y)
     stepwise = _apply(A, *_apply(B, x, y))
     assert composed == pytest.approx(stepwise, rel=1e-5, abs=1e-2)
+
+
+# ---------------------------------------------------------------------------
+# crs_transform
+# ---------------------------------------------------------------------------
+
+# Points across the South Island and North Island, in WGS84 lon/lat.
+_LON = np.array([[172.0, 172.5], [174.8, 168.3]])
+_LAT = np.array([[-43.5, -41.0], [-41.3, -46.4]])
+
+
+@pytest.fixture(scope="module")
+def wgs84_to_nztm() -> Transformer:
+    return Transformer.from_crs(4326, 2193, always_xy=True)
+
+
+def test_crs_transform_numpy_matches_pyproj(wgs84_to_nztm: Transformer) -> None:
+    x, y = crs_transform(_LON, _LAT, transformer=wgs84_to_nztm)
+    ex, ey = wgs84_to_nztm.transform(_LON, _LAT)
+    np.testing.assert_array_equal(x, ex)
+    np.testing.assert_array_equal(y, ey)
+    # Sanity check on the projection itself: NZTM eastings/northings for NZ.
+    assert np.all((x > 1.0e6) & (x < 2.1e6))
+    assert np.all((y > 4.8e6) & (y < 6.3e6))
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["numpy", "dask"])
+def test_crs_transform_dataarray_returns_float32_dataarrays(
+    wgs84_to_nztm: Transformer, chunked: bool
+) -> None:
+    """DataArray inputs give float32 DataArrays with the inputs' dims/coords.
+
+    x and y must each be transformed with *both* inputs: the result has to
+    agree with a direct pyproj call (to float32 precision) for each axis.
+    """
+    dims = ("i", "j")
+    coords = {"i": [10, 20], "j": [1, 2]}
+    lon = xr.DataArray(_LON, dims=dims, coords=coords)
+    lat = xr.DataArray(_LAT, dims=dims, coords=coords)
+    if chunked:
+        lon, lat = lon.chunk({"i": 1}), lat.chunk({"i": 1})
+
+    x, y = crs_transform(lon, lat, transformer=wgs84_to_nztm)
+
+    assert isinstance(x, xr.DataArray)
+    assert isinstance(y, xr.DataArray)
+    assert x.dims == dims and y.dims == dims
+    np.testing.assert_array_equal(x["i"], [10, 20])
+    x, y = x.compute(), y.compute()
+    assert x.dtype == np.float32
+    assert y.dtype == np.float32
+
+    ex, ey = wgs84_to_nztm.transform(_LON, _LAT)
+    np.testing.assert_array_equal(x.values, np.float32(ex))
+    np.testing.assert_array_equal(y.values, np.float32(ey))
+
+
+def test_crs_transform_one_dataarray_input_takes_xarray_path(
+    wgs84_to_nztm: Transformer,
+) -> None:
+    """A DataArray in either position is enough to get DataArray outputs."""
+    lon = xr.DataArray(_LON, dims=("i", "j"))
+    lat = xr.DataArray(_LAT, dims=("i", "j"))
+    ex, ey = wgs84_to_nztm.transform(_LON, _LAT)
+
+    for xin, yin in ((lon, _LAT), (_LON, lat)):
+        x, y = crs_transform(xin, yin, transformer=wgs84_to_nztm)
+        assert isinstance(x, xr.DataArray)
+        assert isinstance(y, xr.DataArray)
+        assert x.dtype == np.float32 and y.dtype == np.float32
+        np.testing.assert_array_equal(x.values, np.float32(ex))
+        np.testing.assert_array_equal(y.values, np.float32(ey))
