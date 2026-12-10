@@ -17,6 +17,7 @@ from nzcvm.config.metadata import ModelMetadata
 from nzcvm.grids.grid import Grid
 from nzcvm.layers.pipeline import execute_model_pipeline
 from nzcvm.layers.von_karman import FourierModes, VonKarmanLayer
+from nzcvm.models.mesh import Vertical
 from nzcvm.query import ModelRange
 from nzcvm.velocity_model import VelocityModel
 from tests.conftest import Terminal, make_grid
@@ -74,10 +75,12 @@ def test_config_parses_from_toml_table() -> None:
             "vertical_correlation_length": 1000.0,
             "hurst": 0.2,
             "components": ["vs"],
+            "vertical": "depth",
         }
     )
     assert isinstance(config, VonKarmanConfig)
     assert config.components == [Component.VS]
+    assert config.vertical is Vertical.DEPTH
     assert config.min_wavelength is None
 
 
@@ -187,6 +190,25 @@ def test_layer_scales_the_listed_components_by_one_field() -> None:
     for unchanged in (Component.RHO, Component.QP, Component.QS, Component.ALPHA):
         xr.testing.assert_identical(qualities[unchanged], background[unchanged])
     assert qualities.vs.dtype == np.float32
+
+
+@pytest.mark.parametrize(
+    ("vertical", "used", "ignored"),
+    [(Vertical.ELEVATION, "z", "depth"), (Vertical.DEPTH, "depth", "z")],
+)
+def test_layer_varies_with_the_configured_vertical_coordinate(
+    vertical: Vertical, used: str, ignored: str
+) -> None:
+    grid = _scattered_grid()
+    grid["depth"] = grid.z + np.float32(300.0)
+    layer = VonKarmanLayer(_config(vertical=vertical), grid.geometry, Terminal())
+    vs = layer(grid).vs
+
+    shifted = grid.copy()
+    shifted[ignored] = grid[ignored] + np.float32(500.0)
+    xr.testing.assert_identical(layer(shifted).vs, vs)
+    shifted[used] = grid[used] + np.float32(500.0)
+    assert not np.allclose(layer(shifted).vs, vs)
 
 
 @pytest.mark.parametrize("model_range", list(ModelRange))

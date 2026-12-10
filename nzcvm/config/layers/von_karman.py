@@ -11,6 +11,7 @@ from nzcvm.config.validation import (
     min_len,
     validate_positive,
 )
+from nzcvm.models.mesh import Vertical
 
 from .core import LayerConfig
 
@@ -58,6 +59,11 @@ class VonKarmanConfig(LayerConfig):
         closer to the von Karman spectrum, the more there are.
     components :
         Components to perturb.
+    vertical :
+        Coordinate the field varies with vertically.  ``"elevation"`` fixes
+        the field in space; ``"depth"`` (below the topography) bends it to
+        follow the terrain, so every point at one depth samples the same
+        horizontal slice of the field.
 
     Examples
     --------
@@ -84,4 +90,5 @@ class VonKarmanConfig(LayerConfig):
     components: Annotated[list[Component], min_len(1)] = field(
         default_factory=lambda: [Component.VP, Component.VS, Component.RHO]
     )
+    vertical: Vertical = Vertical.ELEVATION
     type: str = "von_karman"

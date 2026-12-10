@@ -397,8 +397,9 @@ The field is a sum of Fourier modes, `sqrt(2 / N) * sum cos(k . x + phi)`,
 that the seed draws once. A field defined this way depends on `(x, y, z)` alone:
 each chunk evaluates it at its own points, with no shared generator or halo,
 so it's continuous across chunks and identical however you chunk the grid or
-whichever grid samples a point. `z` is the elevation, so the field doesn't
-follow the topography. The cost is linear in `modes` (default 1024), about
+whichever grid samples a point. By default the field varies with the
+elevation, so it's fixed in space. Set `vertical = "depth"` to make it vary
+with the depth below the topography instead, so it follows the terrain. The cost is linear in `modes` (default 1024), about
 3 nanoseconds per point per mode on one core.
 
 ### Output formats

@@ -46,6 +46,7 @@ from shapely import Geometry
 from nzcvm.config.layers.von_karman import VonKarmanConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.layers.core import Layer
+from nzcvm.models.mesh import Vertical
 from nzcvm.nzcvm import fourier_field  # ty: ignore[unresolved-import]
 from nzcvm.query import ModelRange
 
@@ -192,9 +193,9 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
     Each of the config's components becomes ``value * (1 + std * f)``, with
     ``f`` from :class:`FourierModes`.  The field is a function of ``(x, y,
     z)`` alone: every chunk, grid and model range gets the same field, so
-    it's continuous across chunks and agrees where two grids overlap.  ``z``
-    is the elevation rather than the depth, so the field doesn't follow the
-    topography.
+    it's continuous across chunks and agrees where two grids overlap.  The
+    config's ``vertical`` picks whether the field varies with the elevation
+    (fixed in space) or the depth below the topography (following it).
 
     Place a ``clamp`` before this layer in the config to bound the perturbed
     values.
@@ -240,10 +241,15 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             The next layer's qualities, with the config's components scaled.
         """
         qualities = self.next_layer(grid, model_range=model_range)
+        vertical = (
+            Coordinate.Z
+            if self.config.vertical == Vertical.ELEVATION
+            else Coordinate.DEPTH
+        )
         field = self.field(
             grid[Coordinate.X].to_numpy(),
             grid[Coordinate.Y].to_numpy(),
-            grid[Coordinate.Z].to_numpy(),
+            grid[vertical].to_numpy(),
         )
         # No coordinates, so the factor can't conflict with the qualities'.
         factor = xr.DataArray(
