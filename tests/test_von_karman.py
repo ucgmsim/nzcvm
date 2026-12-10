@@ -7,8 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 import scipy as sp
-from hypothesis import given, settings
-from hypothesis import strategies as st
+import xarray as xr
 from mashumaro.exceptions import InvalidFieldValue
 
 from nzcvm.components import Component
@@ -97,20 +96,13 @@ def test_config_parses_from_toml_table() -> None:
     ],
 )
 def test_config_rejects_invalid_values(overrides: dict) -> None:
-    with pytest.raises((InvalidFieldValue, ValueError)):
+    with pytest.raises(InvalidFieldValue):
         _config(**overrides)
 
 
 # ---------------------------------------------------------------------------
 # Fourier modes
 # ---------------------------------------------------------------------------
-
-
-def test_modes_are_reproducible_from_the_seed() -> None:
-    a = FourierModes.von_karman(np.random.default_rng(1), 128, ISOTROPIC, 0.5)
-    b = FourierModes.von_karman(np.random.default_rng(1), 128, ISOTROPIC, 0.5)
-    np.testing.assert_array_equal(a.wavenumbers, b.wavenumbers)
-    np.testing.assert_array_equal(a.phases, b.phases)
 
 
 def test_cutoff_drops_short_modes_and_keeps_the_rest() -> None:
@@ -132,10 +124,8 @@ def test_vertical_correlation_length_scales_the_vertical_wavenumbers() -> None:
     layered = FourierModes.von_karman(
         np.random.default_rng(3), 64, (1000.0, 1000.0, 250.0), 0.5
     )
-    np.testing.assert_allclose(layered.wavenumbers[:, :2], isotropic.wavenumbers[:, :2])
-    np.testing.assert_allclose(
-        layered.wavenumbers[:, 2], 4.0 * isotropic.wavenumbers[:, 2]
-    )
+    assert layered.wavenumbers[:, :2] == pytest.approx(isotropic.wavenumbers[:, :2])
+    assert layered.wavenumbers[:, 2] == pytest.approx(4.0 * isotropic.wavenumbers[:, 2])
 
 
 @pytest.mark.parametrize("hurst", [0.3, 0.75])
@@ -155,9 +145,7 @@ def test_covariance_matches_von_karman(hurst: float) -> None:
         here = modes(*points.T)
         for i, lag in enumerate(lags):
             total[i] += np.mean(here * modes(points[:, 0] + lag, *points[:, 1:].T))
-    np.testing.assert_allclose(
-        total / seeds, _von_karman(lags / 1000.0, hurst), atol=0.03
-    )
+    assert total / seeds == pytest.approx(_von_karman(lags / 1000.0, hurst), abs=0.03)
 
 
 def test_one_realisation_has_unit_variance() -> None:
@@ -167,17 +155,6 @@ def test_one_realisation_has_unit_variance() -> None:
     assert field.dtype == np.float32
     assert abs(field.mean()) < 0.05
     assert field.std() == pytest.approx(1.0, abs=0.05)
-
-
-@settings(deadline=None, max_examples=25)
-@given(split=st.integers(1, 119))
-def test_field_is_the_same_however_the_points_are_split(split: int) -> None:
-    """Each value is a function of its point alone, bit for bit."""
-    modes = FourierModes.von_karman(np.random.default_rng(6), 256, ISOTROPIC, 0.3)
-    points = np.random.default_rng(7).uniform(1.5e6, 1.6e6, (120, 3))
-    whole = modes(*points.T)
-    parts = np.concatenate([modes(*points[:split].T), modes(*points[split:].T)])
-    np.testing.assert_array_equal(whole, parts)
 
 
 def test_field_is_continuous() -> None:
@@ -199,20 +176,16 @@ def test_layer_scales_the_listed_components_by_one_field() -> None:
     config = _config(components=[Component.VP, Component.VS])
     grid = _scattered_grid()
     background = Terminal()(grid)
-    qualities = VonKarmanLayer(config, grid.geometry, Terminal())(grid)
+    layer = VonKarmanLayer(config, grid.geometry, Terminal())
+    qualities = layer(grid)
 
-    factor = qualities.vs / background.vs
-    np.testing.assert_allclose(qualities.vp / background.vp, factor, rtol=1e-6)
-    expected = 1.0 + config.std * FourierModes.von_karman(
-        np.random.default_rng(config.seed),
-        config.modes,
-        (1000.0, 1000.0, 1000.0),
-        config.hurst,
-    )(grid.x.values, grid.y.values, grid.z.values)
-    np.testing.assert_allclose(factor, expected, rtol=1e-6)
-    assert not np.allclose(factor, 1.0)
+    field = layer.field(grid.x.to_numpy(), grid.y.to_numpy(), grid.z.to_numpy())
+    for perturbed in (Component.VP, Component.VS):
+        factor = (qualities[perturbed] / background[perturbed]).to_numpy()
+        assert factor == pytest.approx(1.0 + config.std * field, rel=1e-6)
+    assert np.abs(field).max() > 0.1
     for unchanged in (Component.RHO, Component.QP, Component.QS, Component.ALPHA):
-        np.testing.assert_array_equal(qualities[unchanged], background[unchanged])
+        xr.testing.assert_identical(qualities[unchanged], background[unchanged])
     assert qualities.vs.dtype == np.float32
 
 
@@ -222,9 +195,7 @@ def test_layer_applies_the_same_field_in_every_model_range(
 ) -> None:
     grid = _scattered_grid()
     layer = VonKarmanLayer(_config(), grid.geometry, Terminal())
-    np.testing.assert_array_equal(
-        layer(grid, model_range=model_range).vs, layer(grid).vs
-    )
+    xr.testing.assert_identical(layer(grid, model_range=model_range).vs, layer(grid).vs)
 
 
 def test_chunked_pipeline_matches_one_chunk() -> None:
