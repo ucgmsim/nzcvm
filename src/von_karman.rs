@@ -20,7 +20,7 @@
 //! needs no instruction beyond SSE2, so the inner loop over a block of points
 //! vectorises.
 
-use ndarray::{Array1, ArrayView1, Axis};
+use ndarray::{Array1, ArrayView1, Axis, azip};
 
 /// Points evaluated together. Their coordinates and sums, `4 * 8` bytes each, stay
 /// in L1 while every mode passes over them.
@@ -137,34 +137,34 @@ pub fn fourier_sums(
         return Err(PhaseOutOfRange { bound });
     }
     let mut out = Array1::zeros(x.len());
-    let mut point = [[0.0; BLOCK]; 3];
-    let mut sums = [0.0; BLOCK];
+    let (mut px, mut py, mut pz, mut sums) =
+        ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
     let blocks = x
         .axis_chunks_iter(Axis(0), BLOCK)
         .zip(y.axis_chunks_iter(Axis(0), BLOCK))
         .zip(z.axis_chunks_iter(Axis(0), BLOCK))
         .zip(out.axis_chunks_iter_mut(Axis(0), BLOCK));
     for (((x, y), z), mut out) in blocks {
-        for (axis, coordinates) in [x, y, z].iter().enumerate() {
-            for (to, &from) in point[axis].iter_mut().zip(coordinates) {
-                *to = from.into();
-            }
-        }
-        let sums = &mut sums[..x.len()];
+        let len = x.len();
+        let (px, py, pz, sums) = (
+            &mut px[..len],
+            &mut py[..len],
+            &mut pz[..len],
+            &mut sums[..len],
+        );
+        azip!((px in &mut *px, py in &mut *py, pz in &mut *pz, &x in &x, &y in &y, &z in &z) {
+            (*px, *py, *pz) = (x.into(), y.into(), z.into());
+        });
         sums.fill(0.0);
-        let [px, py, pz] = &point;
         for &Mode {
             wavenumber: [kx, ky, kz],
             phase,
         } in modes
         {
-            for (((sum, &x), &y), &z) in sums.iter_mut().zip(px).zip(py).zip(pz) {
-                *sum += cos(kx * x + ky * y + kz * z + phase);
-            }
+            azip!((sum in &mut *sums, &x in &*px, &y in &*py, &z in &*pz)
+                *sum += cos(kx * x + ky * y + kz * z + phase));
         }
-        for (out, &sum) in out.iter_mut().zip(sums.iter()) {
-            *out = sum as f32;
-        }
+        azip!((out in &mut out, &sum in &*sums) *out = sum as f32);
     }
     Ok(out)
 }
