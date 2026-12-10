@@ -936,7 +936,16 @@ def test_register_layer_config_imports_every_layer_submodule(
 
     expected = {
         f"nzcvm.config.layers.{name}"
-        for name in ("backus", "clamp", "coastline", "core", "ely", "offshore", "query")
+        for name in (
+            "backus",
+            "clamp",
+            "coastline",
+            "core",
+            "ely",
+            "offshore",
+            "query",
+            "von_karman",
+        )
     }
     assert set(imported) == expected
     assert len(imported) == len(expected)

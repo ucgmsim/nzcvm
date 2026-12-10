@@ -372,7 +372,34 @@ error if a dependency is missing.
 | `coastline` | Computes signed distance to the coastline, provides `coastline`         |
 | `clamp`     | Clamps components and the Vp/Vs ratio to physical bounds                |
 | `backus`    | Alpha-weighted super-sampling over each depth cell                     |
+| `von_karman` | Scales components by a von Karman random field (see below)            |
 | custom      | Any layer registered with `@functional_layer` or as a `Layer` subclass  |
+
+#### Random perturbations
+
+`von_karman` multiplies Vp, Vs and density (or the `components` you list) by
+`1 + std * f`, where `f` is a unit-variance random field with the von Karman
+autocorrelation. One `f` scales every component, so Vp/Vs doesn't change.
+Put a `clamp` before it to bound the perturbed values.
+
+```toml
+[[layers]]
+type = "von_karman"
+seed = 2026
+std = 0.05                         # 5 % standard deviation
+correlation_length = 5000.0        # horizontal, metres
+vertical_correlation_length = 1000.0
+hurst = 0.2
+min_wavelength = 200.0             # drop modes no grid at 100 m resolves
+```
+
+The field is a sum of Fourier modes, `sqrt(2 / N) * sum cos(k . x + phi)`,
+that the seed draws once. A field defined this way depends on `(x, y, z)` alone:
+each chunk evaluates it at its own points, with no shared generator or halo,
+so it's continuous across chunks and identical however you chunk the grid or
+whichever grid samples a point. `z` is the elevation, so the field doesn't
+follow the topography. The cost is linear in `modes` (default 1024), about
+3 nanoseconds per point per mode on one core.
 
 ### Output formats
 
@@ -617,7 +644,7 @@ A `Layer` accepts a `Grid` (an xarray Dataset of 3D coordinates) and a
 `__init_subclass__` hook on `Layer`.
 
 Built-in layers: `QueryLayer`, `ElyLayer`, `OffshoreBasinLayer`,
-`CoastlineLayer`, `ClampLayer`, `BackusAveragedLayer`.
+`CoastlineLayer`, `ClampLayer`, `BackusAveragedLayer`, `VonKarmanLayer`.
 
 `build_pipeline` assembles the chain from a config list, and
 `execute_model_pipeline` applies it to every grid with one `map_blocks` per
