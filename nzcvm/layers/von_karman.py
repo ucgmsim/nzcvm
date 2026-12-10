@@ -95,12 +95,14 @@ class FourierModes:
         """Draw modes from the 3-D von Karman spectrum.
 
         The spectrum of the autocorrelation ``C(r) = 2^(1-H) / Gamma(H) *
-        r^H * K_H(r)`` is ``P(u) ∝ (1 + |u|^2)^-(H + 3/2)``, over the
+        r^H * K_H(r)`` [1]_ is ``P(u) ∝ (1 + |u|^2)^-(H + 3/2)``, over the
         wavenumber ``u`` in inverse correlation lengths.  Substituting
         ``t = |u|^2 / (1 + |u|^2)`` turns the radial density
         ``u^2 P(u)`` into ``t^(1/2) (1 - t)^(H - 1)``, so
         ``t ~ Beta(3/2, H)`` and the inverse regularised incomplete beta
-        function samples ``|u|`` exactly.
+        function samples ``|u|`` exactly.  The spectrum is the 3-D Fourier
+        transform of the Matérn covariance [2]_, of which von Karman's is the
+        case ``nu = H``.
 
         The draw stratifies the radial quantiles, one mode to each of *drawn*
         equal-probability bins, so one realisation's spectrum follows the
@@ -126,6 +128,14 @@ class FourierModes:
         -------
         FourierModes
             The modes, with wavelengths at least *min_wavelength*.
+
+        References
+        ----------
+        .. [1] Mai, P. M., & Beroza, G. C. (2002). A spatial random field
+           model to characterize complexity in earthquake slip. *Journal of
+           Geophysical Research: Solid Earth*, 107(B11), 2308. Equation (1).
+        .. [2] Rasmussen, C. E., & Williams, C. K. I. (2006). *Gaussian
+           Processes for Machine Learning*. MIT Press. Section 4.2.1.
         """
         quantile = (np.arange(drawn) + rng.random(drawn)) / drawn
         # 1 - t ~ Beta(H, 3/2). Inverting the complement keeps the far tail,
@@ -143,7 +153,7 @@ class FourierModes:
         shortest = max(min_wavelength or 0.0, SHORTEST_WAVELENGTH)
         kept = np.linalg.norm(wavenumbers, axis=1) <= 2.0 * np.pi / shortest
         wavenumbers, phases = wavenumbers[kept], phases[kept]
-        return cls(np.ascontiguousarray(wavenumbers), phases, drawn)
+        return cls(wavenumbers, phases, drawn)
 
     @property
     def variance(self) -> float:
@@ -196,7 +206,7 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
         super().__init__(config, geometry, next_layer)
         horizontal = config.correlation_length
         vertical = config.vertical_correlation_length or horizontal
-        self.modes = FourierModes.von_karman(
+        self.field = FourierModes.von_karman(
             np.random.default_rng(config.seed),
             config.modes,
             (horizontal, horizontal, vertical),
@@ -205,9 +215,9 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
         )
         logger.info(
             "von Karman perturbation keeps %d of %d modes, %.1f%% of the variance",
-            len(self.modes.phases),
-            self.modes.drawn,
-            100.0 * self.modes.variance,
+            len(self.field.phases),
+            self.field.drawn,
+            100.0 * self.field.variance,
         )
 
     def __call__(
@@ -230,10 +240,10 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             The next layer's qualities, with the config's components scaled.
         """
         qualities = self.next_layer(grid, model_range=model_range)
-        field = self.modes(
-            grid[Coordinate.X].values,
-            grid[Coordinate.Y].values,
-            grid[Coordinate.Z].values,
+        field = self.field(
+            grid[Coordinate.X].to_numpy(),
+            grid[Coordinate.Y].to_numpy(),
+            grid[Coordinate.Z].to_numpy(),
         )
         # No coordinates, so the factor can't conflict with the qualities'.
         factor = xr.DataArray(
