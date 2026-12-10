@@ -44,6 +44,7 @@ from nzcvm.config.layers.offshore import (
     VelocityModel1D,
 )
 from nzcvm.config.layers.query import QueryLayerConfig
+from nzcvm.config.layers.von_karman import VonKarmanConfig
 from nzcvm.config.metadata import ModelMetadata
 from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.grid import Grid
@@ -193,11 +194,16 @@ def _configs(resources: dict[str, Path]) -> dict[str, LayerConfig]:
         "query": QueryLayerConfig(
             model_path=resources["models"], model_globs=["*.zarr"]
         ),
+        "von_karman": VonKarmanConfig(
+            seed=1, std=0.05, correlation_length=1000.0, hurst=0.3, modes=64
+        ),
     }
 
 
 #: The layers these tests pass a grid to.
-COVERED = frozenset({"backus", "clamp", "coastline", "ely", "offshore", "query"})
+COVERED = frozenset(
+    {"backus", "clamp", "coastline", "ely", "offshore", "query", "von_karman"}
+)
 
 
 def _shipped_layer_types() -> set[str]:
@@ -327,6 +333,7 @@ def test_full_chain_survives_map_blocks(
         borehole_grid.geometry,
         [
             configs["clamp"],
+            configs["von_karman"],
             configs["coastline"],
             configs["offshore"],
             configs["ely"],

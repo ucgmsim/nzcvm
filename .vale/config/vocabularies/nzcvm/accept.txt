@@ -85,3 +85,5 @@ GDAL
 [Gg]eopandas
 [Jj]oblib
 [Pp]latformdirs
+von
+Karman

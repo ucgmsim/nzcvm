@@ -17,11 +17,13 @@ Available layers
     Fills the near-surface velocity model in offshore and coastal regions.
 :class:`~nzcvm.layers.coastline.CoastlineLayer`
     Computes signed distance to the coastline and attaches it as a grid coordinate.
+:class:`~nzcvm.layers.von_karman.VonKarmanLayer`
+    Scales components by a von Karman random field.
 """
 
 from nzcvm import plugins
-from nzcvm.layers import backus, clamp, coastline, ely, offshore, query
+from nzcvm.layers import backus, clamp, coastline, ely, offshore, query, von_karman
 
 plugins.load_plugins(plugins.LAYER_IMPLS)
 
-__all__ = ["backus", "clamp", "coastline", "ely", "offshore", "query"]
+__all__ = ["backus", "clamp", "coastline", "ely", "offshore", "query", "von_karman"]

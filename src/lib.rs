@@ -15,6 +15,7 @@ pub mod real;
 pub mod simplex;
 pub mod tin;
 mod tree_query;
+pub mod von_karman;
 use pyo3::prelude::*;
 
 #[pymodule]
@@ -30,6 +31,7 @@ mod nzcvm {
     use crate::query::Query;
     use crate::real::Real;
     use crate::tin::{self, TinSurface};
+    use crate::von_karman::{self, Mode};
     use bvh::aabb::Aabb;
 
     use nalgebra::{Affine3, Matrix4, Point2, Point3, Point4};
@@ -697,6 +699,72 @@ mod nzcvm {
         Ok(codes.into_pyarray(py))
     }
 
+    /// A sum of Fourier modes, ``sum_n cos(k_n . x + phi_n)``, at each point.
+    ///
+    /// Scaled by ``sqrt(2 / N)``, it's a unit-variance random field. It depends
+    /// on the position alone, so any split of the points into calls gives the
+    /// same values. See [`crate::von_karman`].
+    ///
+    /// Parameters
+    /// ----------
+    /// x, y, z :
+    ///     ``(P,)`` float32 coordinates in metres.
+    /// wavenumbers :
+    ///     ``(N, 3)`` float64 wavenumbers in radians per metre.
+    /// phases :
+    ///     ``(N,)`` float64 phases in radians.
+    ///
+    /// Returns
+    /// -------
+    /// numpy.ndarray
+    ///     ``(P,)`` float32 sums.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     If the arrays' shapes disagree, or a phase may be too large for the
+    ///     kernel's cosine (about ``1e15`` radians).
+    #[pyfunction]
+    pub fn fourier_field<'py>(
+        py: Python<'py>,
+        x: PyReadonlyArray1<f32>,
+        y: PyReadonlyArray1<f32>,
+        z: PyReadonlyArray1<f32>,
+        wavenumbers: PyReadonlyArray2<f64>,
+        phases: PyReadonlyArray1<f64>,
+    ) -> PyResult<Bound<'py, PyArray1<f32>>> {
+        let (x, y, z) = (x.as_array(), y.as_array(), z.as_array());
+        if y.len() != x.len() || z.len() != x.len() {
+            return Err(PyValueError::new_err(format!(
+                "x, y, z must have the same length; got x={}, y={}, z={}",
+                x.len(),
+                y.len(),
+                z.len(),
+            )));
+        }
+        let (wavenumbers, phases) = (wavenumbers.as_array(), phases.as_array());
+        if wavenumbers.ncols() != 3 || wavenumbers.nrows() != phases.len() {
+            return Err(PyValueError::new_err(format!(
+                "wavenumbers must be (N, 3) and phases (N,); got {:?} and {:?}",
+                wavenumbers.shape(),
+                phases.shape(),
+            )));
+        }
+        let modes: Vec<Mode> = wavenumbers
+            .rows()
+            .into_iter()
+            .zip(phases)
+            .map(|(k, &phase)| Mode {
+                wavenumber: [k[0], k[1], k[2]],
+                phase,
+            })
+            .collect();
+        let sums = py
+            .detach(|| von_karman::fourier_sums(&modes, x, y, z))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(sums.into_pyarray(py))
+    }
+
     /// A structured grid of Cartesian nodes, interpolated bilinearly.
     ///
     /// See [`crate::grid::StructuredGrid`].
@@ -930,6 +998,7 @@ mod nzcvm {
         m.add_function(wrap_pyfunction!(model_tree, m)?)?;
         m.add_function(wrap_pyfunction!(blend_many, m)?)?;
         m.add_function(wrap_pyfunction!(morton_encode, m)?)?;
+        m.add_function(wrap_pyfunction!(fourier_field, m)?)?;
         m.add_class::<PyStructuredGrid>()?;
         m.add_function(wrap_pyfunction!(structured_grid, m)?)?;
         m.add_function(wrap_pyfunction!(adaptive_tin, m)?)?;
