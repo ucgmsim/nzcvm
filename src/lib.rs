@@ -31,7 +31,7 @@ mod nzcvm {
     use crate::query::Query;
     use crate::real::Real;
     use crate::tin::{self, TinSurface};
-    use crate::von_karman::Modes;
+    use crate::von_karman::{self, Mode};
     use bvh::aabb::Aabb;
 
     use nalgebra::{Affine3, Matrix4, Point2, Point3, Point4};
@@ -744,13 +744,17 @@ mod nzcvm {
                 phases.shape(),
             )));
         }
-        let modes = Modes {
-            wavenumbers,
-            phases,
-        };
-        let mut out = Array1::<f32>::zeros(x.len());
-        py.detach(|| modes.evaluate(x, y, z, out.view_mut()));
-        Ok(out.into_pyarray(py))
+        let modes: Vec<Mode> = wavenumbers
+            .rows()
+            .into_iter()
+            .zip(phases)
+            .map(|(k, &phase)| Mode {
+                wavenumber: [k[0], k[1], k[2]],
+                phase,
+            })
+            .collect();
+        let sums = py.detach(|| von_karman::fourier_sums(&modes, x, y, z));
+        Ok(sums.into_pyarray(py))
     }
 
     /// A structured grid of Cartesian nodes, interpolated bilinearly.

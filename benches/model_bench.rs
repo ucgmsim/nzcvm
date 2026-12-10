@@ -10,6 +10,7 @@ use nzcvm::model_tree::{ModelTree, TreeModel, Vertical};
 use nzcvm::quality::Quality;
 use nzcvm::query::Query;
 use nzcvm::real::Real;
+use nzcvm::von_karman::{self, Mode};
 use pprof::criterion::{Output, PProfProfiler};
 use proptest::prelude::RngExt;
 use proptest::test_runner::{RngAlgorithm, TestRng};
@@ -188,6 +189,39 @@ fn bench_column_queries(c: &mut Criterion) {
     group.finish();
 }
 
+/// `fourier_sums` over a 32³ chunk's worth of points at NZTM-sized
+/// coordinates, with 1024 modes at wavelengths from 100 m to 10 km.
+/// Throughput is in point-modes, so the reported time per element is the
+/// cost of one cosine term. On an i7-9700 this measured 2.8 ns, against
+/// 20 ns with `f64::cos`.
+fn bench_fourier_sums(c: &mut Criterion) {
+    let mut group = c.benchmark_group("Fourier_Sums");
+    group.sample_size(10);
+    let mut rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+    let modes: Vec<Mode> = (0..1024)
+        .map(|_| {
+            let wavelength = 10f64.powf(rng.random_range(2.0..4.0));
+            let k = std::f64::consts::TAU / wavelength / 3f64.sqrt();
+            Mode {
+                wavenumber: [k, -k, k],
+                phase: rng.random_range(0.0..std::f64::consts::TAU),
+            }
+        })
+        .collect();
+    let n = 32 * 32 * 32;
+    let mut coordinate = |offset: f32| -> Array1<f32> {
+        (0..n)
+            .map(|_| offset + rng.random_range(0.0..2e4))
+            .collect()
+    };
+    let (x, y, z) = (coordinate(1.57e6), coordinate(5.18e6), coordinate(0.0));
+    group.throughput(criterion::Throughput::Elements((n * modes.len()) as u64));
+    group.bench_function("chunk_32_cubed", |b| {
+        b.iter(|| von_karman::fourier_sums(black_box(&modes), x.view(), y.view(), z.view()))
+    });
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
@@ -197,6 +231,7 @@ criterion_group! {
         bench_tree_queries,
         bench_batch_queries,
         bench_column_queries,
+        bench_fourier_sums,
 
 }
 
