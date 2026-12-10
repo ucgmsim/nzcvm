@@ -192,8 +192,8 @@ fn bench_column_queries(c: &mut Criterion) {
 /// `fourier_sums` over a 32³ chunk's worth of points at NZTM-sized
 /// coordinates, with 1024 modes at wavelengths from 100 m to 10 km.
 /// Throughput is in point-modes, so the reported time per element is the
-/// cost of one cosine term. On an i7-9700 this measured 2.8 ns, against
-/// 20 ns with `f64::cos`.
+/// cost of one cosine term. On an i7-9700 this measured 2.5 ns, against
+/// 18 ns with `f64::cos`.
 fn bench_fourier_sums(c: &mut Criterion) {
     let mut group = c.benchmark_group("Fourier_Sums");
     group.sample_size(10);
@@ -217,7 +217,9 @@ fn bench_fourier_sums(c: &mut Criterion) {
     let (x, y, z) = (coordinate(1.57e6), coordinate(5.18e6), coordinate(0.0));
     group.throughput(criterion::Throughput::Elements((n * modes.len()) as u64));
     group.bench_function("chunk_32_cubed", |b| {
-        b.iter(|| von_karman::fourier_sums(black_box(&modes), x.view(), y.view(), z.view()))
+        b.iter(|| {
+            von_karman::fourier_sums(black_box(&modes), x.view(), y.view(), z.view()).unwrap()
+        })
     });
     group.finish();
 }

@@ -718,6 +718,12 @@ mod nzcvm {
     /// -------
     /// numpy.ndarray
     ///     ``(P,)`` float32 sums.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     If the arrays' shapes disagree, or a phase may be too large for the
+    ///     kernel's cosine (about ``1e15`` radians).
     #[pyfunction]
     pub fn fourier_field<'py>(
         py: Python<'py>,
@@ -753,7 +759,9 @@ mod nzcvm {
                 phase,
             })
             .collect();
-        let sums = py.detach(|| von_karman::fourier_sums(&modes, x, y, z));
+        let sums = py
+            .detach(|| von_karman::fourier_sums(&modes, x, y, z))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(sums.into_pyarray(py))
     }
 

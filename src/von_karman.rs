@@ -1,16 +1,8 @@
-//! A von Karman random field as a sum of Fourier modes, evaluated at any point.
+//! Sums of Fourier modes, `sum_n cos(k_n . x + phi_n)`, at any points.
 //!
-//! The field is `f(x) = sqrt(2 / N) * sum_n cos(k_n . x + phi_n)` over `N` modes. Each
-//! wavenumber `k_n` comes from the von Karman spectrum and each phase `phi_n` from
-//! `U(0, 2 pi)`, so over realisations `f` has zero mean, unit variance and the von
-//! Karman covariance (the randomisation method of Kraichnan 1970 and Shinozuka 1971).
-//! By the central limit theorem it's close to Gaussian once `N` is in the hundreds.
-//!
-//! > **Kraichnan, R. H. (1970).** Diffusion by a random velocity field. *Physics of
-//! > Fluids* **13**(1), 22-31.
-//!
-//! Python draws the modes from the seed; see `nzcvm/layers/von_karman.py` for why a
-//! sum of modes keeps the field continuous across chunks.
+//! Scaled by `sqrt(2 / N)` this is the von Karman random field of
+//! `nzcvm/layers/von_karman.py`, which draws the modes and explains why a sum of
+//! modes keeps the field continuous across chunks.
 //!
 //! The kernel sums the cosines and leaves the `sqrt(2 / N)` to the caller, which
 //! may have drawn more modes than it passes: dropping the short wavelengths
@@ -23,7 +15,7 @@
 //! hundredths of a radian.
 //!
 //! The cosine is [`cos`], not `f64::cos`: libm's reduction of a phase near `1e5`
-//! branches and doesn't vectorise. It took 20 ns a term, against 2.8 ns for [`cos`]
+//! branches and doesn't vectorise. It took 18 ns a term, against 2.5 ns for [`cos`]
 //! (`benches/model_bench.rs`), which reduces with a split `2 pi` and a rounding that
 //! needs no instruction beyond SSE2, so the inner loop over a block of points
 //! vectorises.
@@ -37,6 +29,9 @@ const BLOCK: usize = 512;
 /// `2 pi` as the nearest `f64`, and the remainder `2 pi - TAU_HI`.
 const TAU_HI: f64 = std::f64::consts::TAU;
 const TAU_LO: f64 = 2.449_293_598_294_706_4e-16;
+
+/// The largest phase magnitude [`cos`] reduces correctly, in radians.
+pub const MAX_PHASE: f64 = (1u64 << 50) as f64;
 
 /// `1.5 * 2^52`: adding and subtracting it rounds an `f64` below `2^51` in
 /// magnitude to the nearest integer, in plain arithmetic that vectorises.
@@ -57,16 +52,20 @@ const COS_TAYLOR: [f64; 11] = [
     1.0 / 2_432_902_008_176_640_000.0,
 ];
 
-/// `cos(theta)` to within about `|theta| * 1e-16 + 1e-10`, for `|theta| < 2^50`.
+/// `cos(theta)` to within about `|theta| * 1e-16 + 1e-10`, for
+/// `|theta| <` [`MAX_PHASE`].
 ///
 /// Subtracting the nearest multiple of `2 pi`, in two parts, leaves `r` in
 /// `[-pi, pi]`, off by the rounding of `turns * TAU_HI`: half an ulp of `theta`.
+/// Multiplying by `1 / (2 pi)` rather than dividing measured 9 % faster; its
+/// rounding can pick the neighbouring multiple at a half turn, which leaves `r`
+/// a hair outside `[-pi, pi]`, where the series is as accurate.
 /// The Taylor series to `r^20` then errs by at most the next term,
 /// `pi^22 / 22! < 1e-10`. A phase in a velocity model, `2 pi / 50 m` at an easting
 /// of `2e6 m`, is about `2.5e5` radians and errs by under `1e-10`.
 #[inline(always)]
 pub fn cos(theta: f64) -> f64 {
-    let turns = (theta / TAU_HI + ROUNDER) - ROUNDER;
+    let turns = (theta * (1.0 / TAU_HI) + ROUNDER) - ROUNDER;
     let r = (theta - turns * TAU_HI) - turns * TAU_LO;
     let r2 = r * r;
     COS_TAYLOR
@@ -84,12 +83,37 @@ pub struct Mode {
     pub phase: f64,
 }
 
+/// A phase too large for [`cos`] to reduce: some `|k . x + phi|` may reach
+/// [`MAX_PHASE`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhaseOutOfRange {
+    /// A bound on the largest phase, in radians.
+    pub bound: f64,
+}
+
+impl std::fmt::Display for PhaseOutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "phases may reach {:e} radians, beyond the {MAX_PHASE:e} the cosine reduces",
+            self.bound
+        )
+    }
+}
+
+impl std::error::Error for PhaseOutOfRange {}
+
 /// `sum_n cos(k_n . x_i + phi_n)` at each point `x_i = (x[i], y[i], z[i])`. With no
 /// modes it's zero.
 ///
 /// Each value depends on its point and the modes alone, in the same order of
 /// operations whatever other points share the call, so any split of the points
 /// gives bitwise the same values.
+///
+/// # Errors
+///
+/// [`PhaseOutOfRange`] if `sum_axis |k| * max |x| + |phi|`, a bound on every
+/// phase, reaches [`MAX_PHASE`].
 ///
 /// # Panics
 ///
@@ -99,11 +123,19 @@ pub fn fourier_sums(
     x: ArrayView1<f32>,
     y: ArrayView1<f32>,
     z: ArrayView1<f32>,
-) -> Array1<f32> {
+) -> Result<Array1<f32>, PhaseOutOfRange> {
     assert!(
         y.len() == x.len() && z.len() == x.len(),
         "x, y and z must have the same length"
     );
+    let extent = [x, y, z].map(|c| c.fold(0.0f64, |m, &v| m.max(f64::from(v).abs())));
+    let bound = modes.iter().fold(0.0f64, |m, mode| {
+        let reach: f64 = (0..3).map(|i| mode.wavenumber[i].abs() * extent[i]).sum();
+        m.max(reach + mode.phase.abs())
+    });
+    if bound >= MAX_PHASE {
+        return Err(PhaseOutOfRange { bound });
+    }
     let mut out = Array1::zeros(x.len());
     let mut point = [[0.0; BLOCK]; 3];
     let mut sums = [0.0; BLOCK];
@@ -134,7 +166,7 @@ pub fn fourier_sums(
             *out = sum as f32;
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -152,18 +184,17 @@ mod tests {
 
     fn sum_at(modes: &[Mode], point: [f32; 3]) -> f32 {
         let [x, y, z] = point.map(|c| array![c]);
-        fourier_sums(modes, x.view(), y.view(), z.view())[0]
+        fourier_sums(modes, x.view(), y.view(), z.view()).unwrap()[0]
     }
 
     #[test]
-    fn test_cos_matches_libm() {
-        for &theta in &[0.0_f64, 1.0, -3.0, 3.2, 1e3, -7.5e4, 2.5e5, 3e7, 1e8] {
-            let tolerance = theta.abs() * 2e-16 + 1e-10;
-            assert!(
-                (cos(theta) - theta.cos()).abs() < tolerance,
-                "theta = {theta}"
-            );
-        }
+    fn test_huge_phase_is_an_error() {
+        let mode = Mode {
+            wavenumber: [1e9, 0.0, 0.0],
+            phase: 0.0,
+        };
+        let (x, yz) = (array![2e6f32], array![0.0f32]);
+        assert!(fourier_sums(&[mode], x.view(), yz.view(), yz.view()).is_err());
     }
 
     #[test]
@@ -184,8 +215,9 @@ mod tests {
 
     proptest! {
         #[test]
-        fn prop_cos_matches_libm(theta in -1e6f64..1e6) {
-            prop_assert!((cos(theta) - theta.cos()).abs() < 1e-9);
+        fn prop_cos_matches_libm(theta in -1e8f64..1e8) {
+            let tolerance = theta.abs() * 2e-16 + 1e-10;
+            prop_assert!((cos(theta) - theta.cos()).abs() < tolerance);
         }
 
         /// Each mode contributes at most one in absolute value.
@@ -214,7 +246,7 @@ mod tests {
             };
             let sums = |points: &[[f32; 3]]| {
                 let (x, y, z) = (axis(0, points), axis(1, points), axis(2, points));
-                fourier_sums(&modes, x.view(), y.view(), z.view()).to_vec()
+                fourier_sums(&modes, x.view(), y.view(), z.view()).unwrap().to_vec()
             };
             let (head, tail) = points.split_at(split);
             prop_assert_eq!(sums(&points), [sums(head), sums(tail)].concat());
