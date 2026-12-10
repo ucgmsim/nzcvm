@@ -21,16 +21,12 @@ nzcvm.grids.terrain : Evaluates these profiles on a grid.
 import dataclasses
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
 from mashumaro.types import Discriminator
 
 from nzcvm.config.core import ConfigObject, ConfigObjectConfig
-from nzcvm.config.validation import PositiveFloat, validate_positive
-
-#: ``PositiveFloat`` validation doesn't reach through ``| None``, so an
-#: optional length annotates the whole union.
-OptionalPositiveFloat = Annotated[float | None, validate_positive]
+from nzcvm.config.validation import PositiveFloat
 
 _NO_LENGTH = object()
 
@@ -101,7 +97,7 @@ class LinearDecay(Decay):
         bottom of the first block.
     """
 
-    length: OptionalPositiveFloat = None
+    length: PositiveFloat | None = None
     type: Literal["linear"] = "linear"
 
 
@@ -146,5 +142,5 @@ class SleveDecay(Decay):
     """
 
     scale: PositiveFloat
-    length: OptionalPositiveFloat = None
+    length: PositiveFloat | None = None
     type: Literal["sleve"] = "sleve"

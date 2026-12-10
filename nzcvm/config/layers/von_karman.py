@@ -9,14 +9,10 @@ from nzcvm.config.validation import (
     gt,
     le,
     min_len,
-    validate_positive,
 )
 from nzcvm.models.mesh import Vertical
 
 from .core import LayerConfig
-
-# A union isn't Annotated, so the validator has to wrap the whole optional type.
-OptionalPositiveFloat = Annotated[float | None, validate_positive]
 
 
 @dataclass
@@ -84,8 +80,8 @@ class VonKarmanConfig(LayerConfig):
     std: PositiveFloat
     correlation_length: PositiveFloat
     hurst: Annotated[float, gt(0.0), le(1.0)]
-    vertical_correlation_length: OptionalPositiveFloat = None
-    min_wavelength: OptionalPositiveFloat = None
+    vertical_correlation_length: PositiveFloat | None = None
+    min_wavelength: PositiveFloat | None = None
     modes: PositiveInt = 1024
     components: Annotated[list[Component], min_len(1)] = field(
         default_factory=lambda: [Component.VP, Component.VS, Component.RHO]

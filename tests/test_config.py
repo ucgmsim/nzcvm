@@ -16,6 +16,7 @@ library's responsibility.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ from nzcvm.config.layers.offshore import OffshoreBasinConfig, VelocityModel1D
 from nzcvm.config.metadata import ModelMetadata
 from nzcvm.config.validation import (
     CRSStrategy,
+    PositiveFloat,
     ge,
     gt,
     in_choices,
@@ -954,6 +956,19 @@ def test_register_layer_config_imports_every_layer_submodule(
     # The imported modules register their configs as LayerConfig subclasses.
     assert issubclass(ClampLayerConfig, layers.LayerConfig)
     assert issubclass(ElyLayerConfig, layers.LayerConfig)
+
+
+@dataclass
+class _OptionalLength(ConfigObject):
+    length: PositiveFloat | None = None
+
+
+def test_optional_annotated_field_is_validated() -> None:
+    """``PositiveFloat | None`` runs ``PositiveFloat``'s validator on a value."""
+    assert _OptionalLength().length is None
+    assert _OptionalLength(length=2.0).length == 2.0
+    with pytest.raises(InvalidFieldValue):
+        _OptionalLength(length=-1.0)
 
 
 @pytest.mark.parametrize(

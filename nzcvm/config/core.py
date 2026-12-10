@@ -1,4 +1,12 @@
-from typing import TYPE_CHECKING, Annotated, get_args, get_origin, get_type_hints
+from types import UnionType
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from mashumaro.config import BaseConfig
 from mashumaro.exceptions import InvalidFieldValue
@@ -33,6 +41,15 @@ class ConfigObject(
         hints = get_type_hints(self.__class__, include_extras=True)
 
         for field_name, hint in hints.items():
+            # ``PositiveFloat | None`` is a union whose ``Annotated`` member
+            # holds the validators. An optional field runs them on a value,
+            # and skips them when it holds None.
+            if get_origin(hint) in (Union, UnionType):
+                if getattr(self, field_name) is None:
+                    continue
+                hint = next(
+                    (a for a in get_args(hint) if get_origin(a) is Annotated), hint
+                )
             if get_origin(hint) is not Annotated:
                 continue
 
