@@ -118,8 +118,7 @@ def test_cutoff_drops_short_modes_and_keeps_the_rest() -> None:
     np.testing.assert_array_equal(cut.wavenumbers, full.wavenumbers[kept])
     np.testing.assert_array_equal(cut.phases, full.phases[kept])
     assert cut.drawn == full.drawn
-    assert cut.variance == pytest.approx(kept.mean())
-    assert 0.0 < cut.variance < 1.0
+    assert 0 < len(cut.phases) < cut.drawn
 
 
 def test_vertical_correlation_length_scales_the_vertical_wavenumbers() -> None:

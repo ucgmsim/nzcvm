@@ -77,7 +77,8 @@ class FourierModes:
         ``(n,)`` phases in radians.
     drawn :
         Number of modes drawn.  A cutoff keeps ``n <= drawn`` of them, and
-        each keeps the amplitude ``sqrt(2 / drawn)``.
+        each keeps the amplitude ``sqrt(2 / drawn)``, so the field's variance
+        over realisations is ``n / drawn``.
     """
 
     wavenumbers: npt.NDArray[np.float64]
@@ -156,11 +157,6 @@ class FourierModes:
         wavenumbers, phases = wavenumbers[kept], phases[kept]
         return cls(wavenumbers, phases, drawn)
 
-    @property
-    def variance(self) -> float:
-        """Variance of the field over realisations: the fraction of modes kept."""
-        return len(self.phases) / self.drawn
-
     def __call__(
         self,
         x: npt.ArrayLike,
@@ -214,11 +210,12 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             config.hurst,
             config.min_wavelength,
         )
+        kept = len(self.field.phases)
         logger.info(
             "von Karman perturbation keeps %d of %d modes, %.1f%% of the variance",
-            len(self.field.phases),
+            kept,
             self.field.drawn,
-            100.0 * self.field.variance,
+            100.0 * kept / self.field.drawn,
         )
 
     def __call__(
