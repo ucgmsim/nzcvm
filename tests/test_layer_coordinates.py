@@ -52,8 +52,7 @@ from nzcvm.layers.core import layer_from_config
 from nzcvm.layers.pipeline import build_pipeline, execute_model_pipeline
 from nzcvm.models.surface import SurfaceGrid
 from nzcvm.scripts.convert_tomography import (
-    MODEL_COLUMNS,
-    ModelType,
+    MODELS,
     data_frame_to_mesh,
 )
 from nzcvm.scripts.surface_cli import resample_upright
@@ -113,7 +112,7 @@ def resources(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     mesh = data_frame_to_mesh(
         "tomography",
         synthetic.tomography(n_horizontal=6, n_depth=5),
-        MODEL_COLUMNS[ModelType.EP2020],
+        MODELS["ep2020"],
     )
     mesh.to_zarr(models / "tomography.zarr", mode="w")
 

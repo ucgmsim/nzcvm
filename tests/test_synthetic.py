@@ -22,8 +22,7 @@ from nzcvm.layers.coastline import read_coastline
 from nzcvm.models.surface import read_surface_file
 from nzcvm.scripts import construct_mesh
 from nzcvm.scripts.convert_tomography import (
-    MODEL_COLUMNS,
-    ModelType,
+    MODELS,
     data_frame_to_mesh,
 )
 from nzcvm.scripts.synthetic import app
@@ -166,7 +165,7 @@ def test_tomography_converts_to_a_mesh() -> None:
     """The converter rejects anything that isn't a full rectilinear grid."""
     n_horizontal, n_depth = 4, 3
     frame = synthetic.tomography(n_horizontal=n_horizontal, n_depth=n_depth)
-    mesh = data_frame_to_mesh("synthetic", frame, MODEL_COLUMNS[ModelType.EP2020])
+    mesh = data_frame_to_mesh("synthetic", frame, MODELS["ep2020"])
     assert mesh.sizes["i"] == n_horizontal**2 * n_depth
     assert np.all(mesh.vs.values > 0.0)
     assert np.all(mesh.vp.values > mesh.vs.values)

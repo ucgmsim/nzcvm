@@ -39,7 +39,7 @@ import shapely
 from pyproj import Transformer
 
 from nzcvm.coordinates import Affine
-from nzcvm.scripts.convert_tomography import CRS_NZTM, CRS_WGS, MODEL_COLUMNS, ModelType
+from nzcvm.scripts.convert_tomography import CRS_NZTM, CRS_WGS, MODELS
 
 #: Metres of elevation lost across the full width of the domain.
 SLOPE = 1000.0
@@ -363,13 +363,13 @@ def tomography(
     -------
     pandas.DataFrame
         One row per grid point, with the columns
-        :data:`~nzcvm.scripts.convert_tomography.MODEL_COLUMNS` expects.
+        :data:`~nzcvm.scripts.convert_tomography.MODELS` names for ``ep2020``.
     """
     to_nztm = Transformer.from_crs(CRS_WGS, CRS_NZTM, always_xy=True)
     to_wgs = Transformer.from_crs(CRS_NZTM, CRS_WGS, always_xy=True)
 
     # The EP2020 affine maps NZTM metres onto tomography model kilometres.
-    inverse = MODEL_COLUMNS[ModelType.EP2020].affine_inverse
+    inverse = MODELS["ep2020"].affine_inverse
     forward = np.linalg.inv(inverse)
 
     corners = np.asarray(domain.polygon.exterior.coords)

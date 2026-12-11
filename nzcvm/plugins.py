@@ -14,6 +14,9 @@ A plugin package registers its modules under these entry-point groups:
 ``nzcvm.formats``
     Modules registering output writers with
     :func:`~nzcvm.formats.register_format`.
+``nzcvm.tomography_models``
+    Modules registering tomography models with
+    :func:`~nzcvm.scripts.convert_tomography.register_model`.
 
 Layer and grid configs and implementations live in separate groups so that parsing a config
 doesn't import the (heavier) runtime half of a plugin.
@@ -47,8 +50,16 @@ LAYER_IMPLS = "nzcvm.layer_impls"
 GRID_CONFIGS = "nzcvm.grid_configs"
 GRID_IMPLS = "nzcvm.grid_impls"
 FORMATS = "nzcvm.formats"
+TOMOGRAPHY_MODELS = "nzcvm.tomography_models"
 
-GROUPS = (LAYER_CONFIGS, LAYER_IMPLS, GRID_CONFIGS, GRID_IMPLS, FORMATS)
+GROUPS = (
+    LAYER_CONFIGS,
+    LAYER_IMPLS,
+    GRID_CONFIGS,
+    GRID_IMPLS,
+    FORMATS,
+    TOMOGRAPHY_MODELS,
+)
 
 
 @dataclass

@@ -1,9 +1,8 @@
 """Convert a CSV tomography model to a zarr tetrahedral mesh."""
 
-from dataclasses import dataclass
-from enum import StrEnum, auto
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import pandas as pd
@@ -11,10 +10,19 @@ import typer
 from pyproj import CRS, Transformer
 from scipy.spatial.transform import Rotation
 
-from nzcvm.coordinates import Affine, affine, reflect_x, scale, translate
+from nzcvm import plugins
+from nzcvm.coordinates import (
+    DEFAULT_CRS,
+    Affine,
+    affine,
+    reflect_x,
+    scale,
+    translate,
+)
 from nzcvm.models.mesh import ModelType as CellModel
 from nzcvm.models.mesh import TetrahedralMesh, Vertical, make_mesh, mesh_encoding
 from nzcvm.nzcvm import morton_encode  # ty: ignore[unresolved-import]
+from nzcvm.scripts._crs import CRSOption
 
 CRS_NZTM = CRS.from_epsg(2193)
 CRS_WGS = CRS.from_epsg(4326)
@@ -57,6 +65,12 @@ DB2025_CRS_TRANSFORMER = Transformer.from_crs(CRS_UTM60S, CRS_NZTM, always_xy=Tr
 
 @dataclass
 class TomographyModel:
+    """How to read one tomography model's table, and where its grid lies.
+
+    The string fields name the table's columns.  The grid is rectilinear in
+    the model's own frame, in kilometres, with ``z`` the depth below sea level.
+    """
+
     latitude: str
     longitude: str
     x: str
@@ -66,11 +80,45 @@ class TomographyModel:
     vp: str
     vs: str
     #: Explicit analytical inverse of ``affine``; avoids numerical errors from
-    #: ``np.linalg.inv``.  Used to populate the ``transform`` field of the mesh.
+    #: ``np.linalg.inv``.  Maps :attr:`crs` (metres, ``z`` positive down)
+    #: into the model's frame, and populates the ``transform`` field of the
+    #: mesh.
     affine_inverse: Affine
     # Some models don't contain a qp/qs column, so prefill where that makes sense.
     qp: str = "qp"
     qs: str = "qs"
+    #: The projected CRS :attr:`affine_inverse` maps from.
+    crs: CRS = field(default_factory=lambda: CRS(DEFAULT_CRS))
+    #: Keyword arguments :func:`pandas.read_csv` reads the table with.
+    read_kwargs: dict[str, Any] = field(default_factory=dict)
+
+
+#: Every tomography model ``nzcvm tomography convert`` reads, by name.  Add one
+#: with :func:`register_model`.
+MODELS: dict[str, TomographyModel] = {}
+
+
+def register_model(name: str, model: TomographyModel) -> None:
+    """Register a tomography model for ``nzcvm tomography convert`` to read.
+
+    A plugin package registers its models from a module it lists under the
+    ``nzcvm.tomography_models`` entry-point group (see :mod:`nzcvm.plugins`).
+
+    Parameters
+    ----------
+    name :
+        The name the command takes the model by.
+    model :
+        How to read it.
+
+    Raises
+    ------
+    ValueError
+        If a model already has *name*.
+    """
+    if name in MODELS:
+        raise ValueError(f"A tomography model is already registered as {name!r}.")
+    MODELS[name] = model
 
 
 def tet_connectivity(ni: int, nj: int, nk: int) -> np.ndarray:
@@ -125,8 +173,40 @@ def tet_connectivity(ni: int, nj: int, nk: int) -> np.ndarray:
 
 
 def data_frame_to_mesh(
-    name: str, df: pd.DataFrame, tomography_model: TomographyModel
+    name: str,
+    df: pd.DataFrame,
+    tomography_model: TomographyModel,
+    crs: CRS | str | None = None,
 ) -> TetrahedralMesh:
+    """Tetrahedralise a tomography table.
+
+    In the model's own CRS, the vertices stay in its frame and the mesh's
+    ``transform`` maps query points into it.  In any other CRS, each vertex
+    sits where the table's latitude and longitude project, at the depth the
+    frame gives it, and the mesh has no ``transform``.
+
+    Parameters
+    ----------
+    name :
+        Name of the mesh.
+    df :
+        The table, with the columns *tomography_model* names.
+    tomography_model :
+        How to read the table.
+    crs :
+        Projected CRS of the mesh.  Defaults to the model's,
+        :attr:`TomographyModel.crs`.
+
+    Returns
+    -------
+    TetrahedralMesh
+        The mesh, which records *crs*.
+
+    Raises
+    ------
+    ValueError
+        If the table isn't a rectilinear grid in the model's frame.
+    """
     rho = (df[tomography_model.rho] * 1000).to_numpy()
     vp = (df[tomography_model.vp] * 1000).to_numpy()
     vs = (df[tomography_model.vs] * 1000).to_numpy()
@@ -181,7 +261,6 @@ def data_frame_to_mesh(
 
     points = points[morton_sorter]
     connectivity = inverse_map[naive_idx]
-    transform = tomography_model.affine_inverse.astype(np.float32).T
 
     field_data = {
         "rho": rho[morton_sorter].astype(np.float32),
@@ -190,7 +269,6 @@ def data_frame_to_mesh(
         "qp": qp[morton_sorter].astype(np.float32),
         "qs": qs[morton_sorter].astype(np.float32),
         "alpha": np.ones(len(points), dtype=np.float32),
-        "transform": transform,
     }
     num_cells = len(connectivity)
     model_type = np.full(num_cells, CellModel.INTERPOLATE, dtype=np.uint8)
@@ -201,6 +279,22 @@ def data_frame_to_mesh(
     local = np.c_[points, np.ones(len(points))]
     to_local = np.asarray(tomography_model.affine_inverse, dtype=np.float64)
     world = local @ np.linalg.inv(to_local).T
+
+    mesh_crs = tomography_model.crs if crs is None else CRS(crs)
+    if mesh_crs == tomography_model.crs:
+        field_data["transform"] = tomography_model.affine_inverse.astype(np.float32).T
+    else:
+        # The frame is affine in the model's CRS only, so place each vertex
+        # at its own latitude and longitude instead.
+        lon, lat = (
+            df[column].to_numpy()[sorter][morton_sorter]
+            for column in (tomography_model.longitude, tomography_model.latitude)
+        )
+        x, y = Transformer.from_crs(CRS_WGS, mesh_crs, always_xy=True).transform(
+            lon, lat
+        )
+        world = np.c_[x, y, world[:, 2]]
+        points = world
     aabb = [*world[:, :3].min(axis=0), *world[:, :3].max(axis=0)]
 
     return make_mesh(
@@ -215,19 +309,13 @@ def data_frame_to_mesh(
         },
         field_data=field_data,
         geometry=None,
+        crs=mesh_crs,
     )
 
 
-class ModelType(StrEnum):
-    EP2020 = auto()
-
-
-MODEL_KWARGS: dict[ModelType, dict[str, int | str]] = {
-    ModelType.EP2020: {"header": 1, "sep": r"\s+"}
-}
-
-MODEL_COLUMNS = {
-    ModelType.EP2020: TomographyModel(
+register_model(
+    "ep2020",
+    TomographyModel(
         latitude="Latitude",
         longitude="Longitude",
         x="x(km)",
@@ -241,8 +329,13 @@ MODEL_COLUMNS = {
         qp="Qp",
         qs="Qs",
         affine_inverse=_EP2020_INV,
-    )
-}
+        crs=CRS_NZTM,
+        read_kwargs={"header": 1, "sep": r"\s+"},
+    ),
+)
+
+# After the built-in models, so a plugin can't take their names.
+plugins.load_plugins(plugins.TOMOGRAPHY_MODELS)
 
 
 def join_q_table(
@@ -279,6 +372,15 @@ def join_q_table(
     return joined
 
 
+def _registered_model(name: str) -> str:
+    """Reject a model name that :data:`MODELS` doesn't have."""
+    if name not in MODELS:
+        raise typer.BadParameter(
+            f"No tomography model {name!r}. Registered: {', '.join(sorted(MODELS))}."
+        )
+    return name
+
+
 app = typer.Typer(
     help="Convert a CSV-like tomography model to a zarr tetrahedral mesh."
 )
@@ -300,8 +402,12 @@ def convert(
         Path, typer.Argument(help="Output path for the converted model.")
     ],
     model_type: Annotated[
-        ModelType, typer.Argument(help="Model type to read.")
-    ] = ModelType.EP2020,
+        str,
+        typer.Argument(
+            help="Registered model to read the table as, such as ep2020.",
+            callback=_registered_model,
+        ),
+    ] = "ep2020",
     qp: Annotated[
         Path | None,
         typer.Option(
@@ -320,16 +426,21 @@ def convert(
             readable=True,
         ),
     ] = None,
+    crs: CRSOption = DEFAULT_CRS,
 ) -> None:
-    """Entry point for the ``nzcvm tomography convert`` command."""
-    read_kwargs = MODEL_KWARGS[model_type]
-    df = pd.read_csv(model, **read_kwargs)  # ty: ignore[no-matching-overload]
+    """Entry point for the ``nzcvm tomography convert`` command.
 
-    column_keys = MODEL_COLUMNS[model_type]
+    In the model's own CRS the mesh keeps the model's frame.  In another,
+    each node sits at its own latitude and longitude, projected into it.
+    """
+    column_keys = MODELS[model_type]
+    read_kwargs = column_keys.read_kwargs
+    df = pd.read_csv(model, **read_kwargs)
+
     for q_path, column in ((qp, column_keys.qp), (qs, column_keys.qs)):
         if q_path is not None:
-            q_table = pd.read_csv(q_path, **read_kwargs)  # ty: ignore[no-matching-overload]
+            q_table = pd.read_csv(q_path, **read_kwargs)
             df = join_q_table(df, q_table, column, column_keys)
 
-    mesh = data_frame_to_mesh(model.stem, df, column_keys)
+    mesh = data_frame_to_mesh(model.stem, df, column_keys, crs)
     mesh.to_zarr(output, mode="w", encoding=mesh_encoding(mesh))
