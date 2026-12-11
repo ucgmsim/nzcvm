@@ -116,7 +116,7 @@ uv run nzcvm generate examples/synthetic.toml synthetic/model.zarr
 | `nzcvm view`         | Interactive 3D PyVista viewer for model output               |
 | `nzcvm basin`        | Construct a tetrahedral mesh for a basin model                |
 | `nzcvm tomography`   | Convert a CSV-like tomography model to a tetrahedral mesh     |
-| `nzcvm surface`      | Convert an HDF5 surface onto an upright NZTM grid             |
+| `nzcvm surface`      | Convert an HDF5 surface onto an upright projected grid        |
 | `nzcvm convert-tiff` | Convert a GeoTIFF raster to a surface                         |
 | `nzcvm tree-stats`   | Benchmark BVH query performance                               |
 | `nzcvm synthetic`    | Write synthetic DEM, Vs30, basin, and tomography inputs       |
@@ -159,6 +159,22 @@ nzcvm basin main outline.geojson dem.zarr dem.zarr pliocene.h5 basement.h5 \
 The layers share one triangulation, fitted to every interface, so each pair
 of neighbouring layers meets exactly. `--pad-top` pads the top layer only.
 
+### Coordinate reference systems
+
+nzcvm never reprojects data: the surfaces, meshes and coastline a model reads
+must all be in the projected CRS of its grid (`grid.orientation.crs` or
+`grid.projection.crs`). Each file records its CRS (a surface or mesh in its
+`crs` attribute, a coastline as the SRID of its EWKB, an output grid in its
+`crs` attribute), and `nzcvm generate` stops with an error naming the file if
+one is in another CRS. A file written before files recorded their CRS reads as
+EPSG:2193 (NZTM2000), with a warning.
+
+`nzcvm surface convert`, `nzcvm basin main`, `nzcvm tomography convert` and
+`nzcvm synthetic coastline` take `--crs`, which defaults to EPSG:2193.
+`nzcvm convert-tiff` records the raster's own CRS. A tomography model keeps
+its own frame in the CRS it is registered with; in any other CRS each node
+sits at its latitude and longitude, projected.
+
 ---
 
 ## Configuration
@@ -186,7 +202,7 @@ three volumetric grids fill a rotated box, so they also take an
 
 ```toml
 [grid.orientation]
-crs = 'EPSG:2193'     # target projected CRS
+crs = 'EPSG:2193'     # projected CRS of the grid, and of every data file it reads
 azimuth = 39.0        # clockwise from north, degrees
 origin_lon = 176.00145
 origin_lat = -39.65225
@@ -588,7 +604,7 @@ takes about a minute, most of it meshing the basins, and needs no
 |------------------------|------------------------------------------------------------|
 | `synthetic_dem`        | `dem.h5`, `dem.zarr` (topography for `grid.surface`)       |
 | `synthetic_vs30`       | `vs30.h5`, `vs30.zarr` (Vs30 map for the `ely` layer)      |
-| `synthetic_coastline`  | `coastline.wkb.gz` (land polygon in NZTM)                  |
+| `synthetic_coastline`  | `coastline.wkb.gz` (land polygon in NZTM, as EWKB)         |
 | `synthetic_tomography` | `models/tomography.zarr` (background tomography mesh)      |
 | `synthetic_basins`     | `models/gully.zarr`, `models/terrace.zarr`                 |
 | `clean_synthetic`      | Removes the lot                                            |
@@ -620,7 +636,8 @@ mesh. `ModelTree` combines many meshes into a priority-ordered BVH tree and
 handles alpha-composited queries. `Surface` interpolates the DEM and the Vs30
 map with bilinear interpolation, reading them lazily with xarray. A structured mesh is `z(y, x)`
 on 1-D coordinates in the surface's own frame, with a `frame` attribute for the
-affine map from NZTM into it, so an upright or a rotated raster works. `mesh`
+affine map from its projected CRS (its `crs` attribute) into it, so an upright
+or a rotated raster works. `mesh`
 provides the tetrahedral and structured mesh dataclasses and their I/O.
 
 Each mesh has one field type, its `model_type`, which turns a query point
