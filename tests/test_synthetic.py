@@ -213,8 +213,8 @@ def test_coastline_reads_back_projected(tmp_path: Path) -> None:
     path = tmp_path / "coastline.wkb.gz"
     _invoke("coastline", path)
 
-    polygon, crs = read_coastline(path)
-    assert crs == "EPSG:2193"
+    polygon = read_coastline(path)
+    assert shapely.get_srid(polygon) == 2193
     assert polygon.is_valid
     # NZTM eastings and northings, not degrees.
     _, _, max_x, max_y = polygon.bounds

@@ -23,8 +23,7 @@ BBOX = (-41.35, -41.25, 174.7, 174.85)
 def _write(path: Path, x0: float, y0: float, **kwargs) -> Path:
     """A 30 km square surface of random values with 250 m nodes from ``(x0, y0)``.
 
-    Without a *crs*, the store doesn't record one, as every store written
-    before surfaces recorded their CRS.
+    Without a *crs*, the store doesn't record one.
     """
     rng = np.random.default_rng(0)
     n = 121
@@ -49,23 +48,26 @@ def utm_surface(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def nztm_surface(tmp_path: Path) -> Path:
-    """A surface written without saying its CRS, around :data:`BBOX`."""
+    """A surface in NZTM around :data:`BBOX`."""
     x, y = pyproj.Transformer.from_crs(4326, 2193, always_xy=True).transform(
         174.775, -41.3
     )
-    return _write(tmp_path / "nztm.zarr", x - 15_000.0, y - 15_000.0)
+    return _write(tmp_path / "nztm.zarr", x - 15_000.0, y - 15_000.0, crs="EPSG:2193")
 
 
 def test_crs_round_trips(utm_surface: Path) -> None:
     assert Surface.load(utm_surface).crs == CRS(UTM60S)
 
 
-def test_store_without_crs_loads_as_nztm(nztm_surface: Path) -> None:
-    assert Surface.load(nztm_surface).crs == CRS.from_epsg(2193)
+def test_store_without_crs_is_refused(tmp_path: Path) -> None:
+    path = _write(tmp_path / "unknown.zarr", 0.0, 0.0)
+    with pytest.raises(ValueError, match="no crs attribute") as error:
+        Surface.load(path)
+    assert error.value.__notes__ == [f"The surface is {path}."]
 
 
 def test_window_projects_the_bbox_into_the_surface_crs(utm_surface: Path) -> None:
-    grid = read_surface_window(utm_surface, BBOX)
+    grid = read_surface_window(utm_surface, BBOX, crs=UTM60S)
 
     surface = Surface.load(utm_surface)
     min_lat, max_lat, min_lon, max_lon = BBOX

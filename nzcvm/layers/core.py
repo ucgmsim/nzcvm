@@ -7,7 +7,6 @@ import typing
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyproj import CRS
 from shapely import Geometry
 
 from nzcvm.config.layers import LayerConfig
@@ -39,25 +38,6 @@ class Layer[C: LayerConfig](ABC):
         self.config = config
         self.geometry = geometry
         self.next_layer = next_layer
-
-    def check_crs(self, crs: CRS) -> None:
-        """Check that the data this layer read is in the grid's CRS, *crs*.
-
-        :func:`~nzcvm.layers.pipeline.build_pipeline` calls it once the layer
-        is built.  A layer that reads projected data, such as a mesh or a
-        coastline, overrides it.  This one doesn't read data, so it accepts
-        any CRS.
-
-        Parameters
-        ----------
-        crs :
-            The projected CRS of the grids the layer queries.
-
-        Raises
-        ------
-        ValueError
-            In an override, if the layer's data isn't in *crs*.
-        """
 
     def __init_subclass__(cls, config_cls: type[C] | None = None, **kwargs):
         super().__init_subclass__(**kwargs)

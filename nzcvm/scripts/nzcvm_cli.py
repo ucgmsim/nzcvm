@@ -317,7 +317,7 @@ def generate(
 
         logger.debug("Building model pipeline")
         model_pipeline = pipeline.build_pipeline(
-            velocity_model.geometry, velocity_model_spec.layers, velocity_model.crs
+            velocity_model.geometry, velocity_model_spec.layers
         )
         logger.debug("Model pipeline built")
 

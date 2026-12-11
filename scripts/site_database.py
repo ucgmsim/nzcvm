@@ -375,9 +375,7 @@ def main(
         # so it happens once, over every station, and serves the deeper
         # passes too.
         velocity_model = sites_model(config, stations, depth_m)
-        model_pipeline = pipeline.build_pipeline(
-            velocity_model.geometry, config.layers, velocity_model.crs
-        )
+        model_pipeline = pipeline.build_pipeline(velocity_model.geometry, config.layers)
         while True:
             logger.info("%d station(s) to %.0f m", len(pending), depth_m)
             velocity_model = pipeline.execute_model_pipeline(

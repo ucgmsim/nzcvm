@@ -2,8 +2,9 @@
 
 Every file the data tools write records the CRS its coordinates are in: a
 surface or mesh in its ``crs`` attribute, a coastline in the SRID of its
-EWKB, a grid in its ``crs`` attribute.  A file written before files recorded
-their CRS still loads, as NZTM2000, with a warning.
+EWKB, a grid in its ``crs`` attribute.  A file that records none doesn't
+load.  The layers that read projected data check it against each grid they
+are asked about.
 
 The tools take ``--crs``, so the tests at the end build the synthetic root
 in UTM zone 59S and make a velocity model from it.
@@ -29,22 +30,27 @@ from typer.testing import CliRunner
 
 from nzcvm.config.grids.model import Model, Projection
 from nzcvm.config.layers.coastline import CoastlineConfig
+from nzcvm.config.layers.ely import ElyLayerConfig
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.config.velocity_model import VelocityModelConfig
-from nzcvm.coordinates import DEFAULT_CRS, check_crs
-from nzcvm.grids.grid import GridSchema
+from nzcvm.coordinates import DEFAULT_CRS, check_crs, epsg_code
+from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.grids.points import points_grid
+from nzcvm.layers import query
 from nzcvm.layers.coastline import CoastlineLayer, read_coastline, write_coastline
+from nzcvm.layers.ely import ElyLayer
 from nzcvm.layers.pipeline import build_pipeline, execute_model_pipeline
 from nzcvm.layers.query import QueryLayer
 from nzcvm.models.mesh import (
     TetrahedralMeshSchema,
     mesh_encoding,
+    read_mesh_attrs,
     read_mesh_crs,
     surface_mesh,
 )
 from nzcvm.models.model import ModelTree
 from nzcvm.models.surface import Surface, read_surface_file, read_surface_window
+from nzcvm.query import ModelRange
 from nzcvm.scripts import convert_tomography
 from nzcvm.scripts.convert_tiff import convert_tiff, raster_crs
 from nzcvm.scripts.nzcvm_cli import app
@@ -55,6 +61,11 @@ from tests.test_construct_mesh import _mesh
 #: UTM zone 59S, which covers the synthetic domain around Canterbury.
 UTM = "EPSG:32759"
 GEOMETRY = shapely.box(-1e8, -1e8, 1e8, 1e8)
+
+
+def _grid(crs: str) -> Grid:
+    """A small grid that says it is in *crs*."""
+    return make_grid().assign_attrs(crs=crs)
 
 
 def _to_wgs84(crs: str) -> pyproj.Transformer:
@@ -112,42 +123,48 @@ def test_make_mesh_records_nztm_by_default() -> None:
     assert _mesh().attrs["crs"] == DEFAULT_CRS
 
 
-def test_a_mesh_without_a_crs_still_loads(tmp_path: Path) -> None:
+def test_a_mesh_without_a_crs_is_refused(tmp_path: Path) -> None:
     path = _write_mesh(tmp_path / "basin.zarr", None)
-    assert read_mesh_crs(path) is None
-    with xr.open_zarr(path) as dataset:
-        TetrahedralMeshSchema.from_dataset(dataset.load())
-    ModelTree.load_models([path])
+    with pytest.raises(ValueError, match=r"basin\.zarr.*no crs attribute"):
+        read_mesh_crs(path)
+    with pytest.raises(ValueError, match="no crs attribute") as error:
+        ModelTree.load_models([path])
+    assert error.value.__notes__ == [f"The mesh is {path}."]
+    with pytest.raises(ValueError, match=r"basin\.zarr.*no crs attribute"):
+        QueryLayer(QueryLayerConfig(model_path=tmp_path), GEOMETRY, Terminal())
 
 
-def test_a_query_layer_refuses_a_mesh_in_another_crs(tmp_path: Path) -> None:
+def test_a_query_layer_refuses_a_grid_in_another_crs(tmp_path: Path) -> None:
     _write_mesh(tmp_path / "basin.zarr", UTM)
     layer = QueryLayer(QueryLayerConfig(model_path=tmp_path), GEOMETRY, Terminal())
-    layer.check_crs(CRS(UTM))
+    layer(_grid(UTM))
     with pytest.raises(ValueError, match=r"basin\.zarr is in EPSG:32759"):
-        layer.check_crs(CRS(DEFAULT_CRS))
+        layer(_grid(DEFAULT_CRS))
 
 
-def test_a_query_layer_reads_a_mesh_without_a_crs_as_nztm(tmp_path: Path) -> None:
-    _write_mesh(tmp_path / "basin.zarr", None)
+def test_a_query_layer_opens_each_store_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The footprint and the CRS come from one read of a store's attributes."""
+    stores = [_write_mesh(tmp_path / f"{name}.zarr", UTM) for name in ("a", "b")]
+    opened = []
+
+    def counting_read(path: Path) -> dict:
+        opened.append(path)
+        return read_mesh_attrs(path)
+
+    monkeypatch.setattr(query, "read_mesh_attrs", counting_read)
     layer = QueryLayer(QueryLayerConfig(model_path=tmp_path), GEOMETRY, Terminal())
-    with pytest.warns(UserWarning, match=r"record no CRS.*basin\.zarr"):
-        layer.check_crs(CRS(DEFAULT_CRS))
-    with (
-        pytest.warns(UserWarning, match="record no CRS"),
-        pytest.raises(ValueError, match="EPSG:2193"),
-    ):
-        layer.check_crs(CRS(UTM))
+    assert opened == stores
+    assert layer.crs_sources == {UTM: stores[0]}
 
 
-def test_build_pipeline_checks_each_layer_against_the_crs(tmp_path: Path) -> None:
+def test_a_pipeline_refuses_a_grid_in_another_crs(tmp_path: Path) -> None:
     _write_mesh(tmp_path / "basin.zarr", UTM)
-    config = QueryLayerConfig(model_path=tmp_path)
-    build_pipeline(GEOMETRY, [config], CRS(UTM))
-    # Without a CRS, as before grids recorded one, nothing is checked.
-    build_pipeline(GEOMETRY, [config])
+    pipeline = build_pipeline(GEOMETRY, [QueryLayerConfig(model_path=tmp_path)])
+    pipeline(_grid(UTM))
     with pytest.raises(ValueError, match=r"basin\.zarr is in EPSG:32759"):
-        build_pipeline(GEOMETRY, [config], CRS(DEFAULT_CRS))
+        pipeline(_grid(DEFAULT_CRS))
 
 
 # ---------------------------------------------------------------------------
@@ -157,40 +174,49 @@ def test_build_pipeline_checks_each_layer_against_the_crs(tmp_path: Path) -> Non
 LAND = shapely.box(0.0, 0.0, 1000.0, 1000.0)
 
 
+def _write_coastline(path: Path, crs: str) -> Path:
+    write_coastline(path, shapely.set_srid(LAND, epsg_code(crs)))
+    return path
+
+
 def test_a_written_coastline_records_its_crs(tmp_path: Path) -> None:
-    path = tmp_path / "coastline.wkb.gz"
-    write_coastline(path, LAND, UTM)
-    geometry, crs = read_coastline(path)
-    assert crs == UTM
+    geometry = read_coastline(_write_coastline(tmp_path / "coastline.wkb.gz", UTM))
+    assert shapely.get_srid(geometry) == 32759
     assert shapely.equals(geometry, LAND)
 
 
-def test_a_coastline_without_a_crs_still_loads(tmp_path: Path) -> None:
+def test_a_coastline_without_an_srid_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "coastline.wkb.gz"
+    with pytest.raises(ValueError, match="no SRID"):
+        write_coastline(path, LAND)
     with gzip.open(path, "wb") as handle:
         handle.write(shapely.to_wkb(LAND))
-    geometry, crs = read_coastline(path)
-    assert crs is None
-    assert shapely.equals(geometry, LAND)
+    with pytest.raises(ValueError, match=r"coastline\.wkb\.gz has no SRID"):
+        read_coastline(path)
+    with pytest.raises(ValueError, match=r"coastline\.wkb\.gz has no SRID"):
+        CoastlineLayer(CoastlineConfig(coastline=path), GEOMETRY, Terminal())
 
+
+def test_a_coastline_layer_refuses_a_grid_in_another_crs(tmp_path: Path) -> None:
+    path = _write_coastline(tmp_path / "coastline.wkb.gz", UTM)
     layer = CoastlineLayer(CoastlineConfig(coastline=path), GEOMETRY, Terminal())
-    with pytest.warns(UserWarning, match=r"record no CRS.*coastline\.wkb\.gz"):
-        layer.check_crs(CRS(DEFAULT_CRS))
-
-
-def test_a_coastline_layer_refuses_another_crs(tmp_path: Path) -> None:
-    path = tmp_path / "coastline.wkb.gz"
-    write_coastline(path, LAND, UTM)
-    layer = CoastlineLayer(CoastlineConfig(coastline=path), GEOMETRY, Terminal())
-    layer.check_crs(CRS(UTM))
+    layer(_grid(UTM))
     with pytest.raises(ValueError, match=r"coastline\.wkb\.gz is in EPSG:32759"):
-        layer.check_crs(CRS(DEFAULT_CRS))
+        layer(_grid(DEFAULT_CRS))
 
 
-def test_a_coastline_needs_an_epsg_code(tmp_path: Path) -> None:
-    custom = CRS("+proj=tmerc +lon_0=173 +k=0.9996 +x_0=1600000 +y_0=10000000")
+@pytest.mark.parametrize(
+    "proj",
+    [
+        "+proj=tmerc +lon_0=173 +k=0.9996 +x_0=1600000 +y_0=10000000",
+        # UTM zone 59S on GRS80 with no datum. pyproj's to_epsg() calls it
+        # EPSG:7859, GDA2020 / MGA zone 59, which it resembles but isn't.
+        "+proj=utm +zone=59 +south +ellps=GRS80",
+    ],
+)
+def test_a_coastline_crs_needs_an_epsg_code(proj: str) -> None:
     with pytest.raises(ValueError, match="EPSG code"):
-        write_coastline(tmp_path / "coastline.wkb.gz", LAND, custom)
+        epsg_code(CRS(proj))
 
 
 # ---------------------------------------------------------------------------
@@ -198,27 +224,12 @@ def test_a_coastline_needs_an_epsg_code(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _write_surface(path: Path, **kwargs) -> Path:
+def _write_surface(path: Path, crs: str) -> Path:
     mesh = surface_mesh(
-        "flat", np.zeros((3, 3), np.float32), [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], **kwargs
+        "flat", np.zeros((3, 3), np.float32), [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], crs=crs
     )
-    if "crs" not in kwargs:
-        del mesh.attrs["crs"]
     mesh.to_zarr(path)
     return path
-
-
-def test_a_surface_without_a_crs_warns(tmp_path: Path) -> None:
-    path = _write_surface(tmp_path / "flat.zarr")
-    with pytest.warns(UserWarning, match=r"record no CRS.*flat\.zarr"):
-        assert Surface.load(path).crs == CRS(DEFAULT_CRS)
-
-
-def test_a_surface_with_a_crs_does_not_warn(tmp_path: Path) -> None:
-    path = _write_surface(tmp_path / "flat.zarr", crs=UTM)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        assert Surface.load(path).crs == CRS(UTM)
 
 
 def test_a_surface_window_in_another_crs_is_refused(tmp_path: Path) -> None:
@@ -226,6 +237,16 @@ def test_a_surface_window_in_another_crs_is_refused(tmp_path: Path) -> None:
     read_surface_window(path, crs=UTM)
     with pytest.raises(ValueError, match=r"flat\.zarr is in EPSG:32759"):
         read_surface_window(path, crs=DEFAULT_CRS)
+
+
+def test_an_ely_layer_refuses_a_grid_in_another_crs(tmp_path: Path) -> None:
+    path = _write_surface(tmp_path / "vs30.zarr", crs=UTM)
+    layer = ElyLayer(ElyLayerConfig(vs30=path), GEOMETRY, Terminal())
+    # The basins-only range is the layer's fast path, which needs no
+    # coastline coordinate on the grid.
+    layer(_grid(UTM), ModelRange.BASINS)
+    with pytest.raises(ValueError, match=r"vs30\.zarr is in EPSG:32759"):
+        layer(_grid(DEFAULT_CRS), ModelRange.BASINS)
 
 
 def test_read_surface_file_projects_into_the_crs(tmp_path: Path) -> None:
@@ -254,17 +275,11 @@ def test_a_grid_records_its_crs(tmp_path: Path) -> None:
     assert grid.attrs["crs"] == UTM
 
 
-def test_a_grid_without_a_crs_reads_as_nztm() -> None:
+def test_a_grid_without_a_crs_is_refused() -> None:
     grid = make_grid()
     del grid.attrs["crs"]
-    assert GridSchema.from_dataset(grid).attrs["crs"] == DEFAULT_CRS
-
-
-def test_a_velocity_model_needs_one_crs() -> None:
-    nztm, utm = make_grid(), make_grid().assign_attrs(crs=UTM)
-    assert VelocityModel({"a": utm}, None).crs == CRS(UTM)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(ValueError, match="one CRS"):
-        _ = VelocityModel({"a": nztm, "b": utm}, None).crs  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="no crs attribute"):
+        GridSchema.from_dataset(grid)
 
 
 @pytest.mark.parametrize("crs", [DEFAULT_CRS, UTM, "EPSG:3994", "EPSG:7855"])
@@ -333,7 +348,8 @@ def test_convert_tiff_records_the_raster_crs() -> None:
         dims=("y", "x"),
         coords={"y": [30.0, 20.0, 10.0], "x": [0.0, 10.0, 20.0, 30.0]},
     )
-    assert raster_crs(raster.to_dataset(name="band_data")) == CRS(DEFAULT_CRS)
+    with pytest.raises(ValueError, match="no CRS"):
+        raster_crs(raster.to_dataset(name="band_data"))
     dataset = raster.to_dataset(name="band_data").rio.write_crs(UTM)
     assert raster_crs(dataset) == CRS(UTM)
     surface = convert_tiff("dem", raster, 1, crs=raster_crs(dataset))
@@ -510,22 +526,19 @@ def test_the_synthetic_root_in_utm_records_utm(utm_toml: Path) -> None:
         assert Surface.load(utm_toml.parent / surface).crs == CRS(UTM)
     for model in ("tomography", "gully", "terrace"):
         assert read_mesh_crs(utm_toml.parent / "models" / f"{model}.zarr") == UTM
-    assert read_coastline(utm_toml.parent / "coastline.wkb.gz")[1] == UTM
+    coastline = read_coastline(utm_toml.parent / "coastline.wkb.gz")
+    assert shapely.get_srid(coastline) == 32759
 
 
 def test_a_velocity_model_in_utm(utm_toml: Path, synthetic_config) -> None:
     config = VelocityModelConfig.read_config(utm_toml)
     velocity_model = VelocityModel.from_config(config)
-    assert velocity_model.crs == CRS(UTM)
-    model_pipeline = build_pipeline(
-        velocity_model.geometry, config.layers, velocity_model.crs
-    )
+    model_pipeline = build_pipeline(velocity_model.geometry, config.layers)
     utm = execute_model_pipeline(velocity_model, model_pipeline).qualities["grid"]
 
     nztm_model = VelocityModel.from_config(synthetic_config)
     nztm = execute_model_pipeline(
-        nztm_model,
-        build_pipeline(nztm_model.geometry, synthetic_config.layers, nztm_model.crs),
+        nztm_model, build_pipeline(nztm_model.geometry, synthetic_config.layers)
     ).qualities["grid"]
 
     # The same grid, placed by latitude and longitude, finds the same model.
@@ -551,8 +564,11 @@ def test_a_utm_grid_refuses_nztm_models(utm_toml: Path, synthetic_config) -> Non
     path.write_text(text)
     config = VelocityModelConfig.read_config(path)
     velocity_model = VelocityModel.from_config(config)
-    with pytest.raises(ValueError, match=r"tomography\.zarr is in EPSG:2193"):
-        build_pipeline(velocity_model.geometry, config.layers, velocity_model.crs)
+    model_pipeline = build_pipeline(velocity_model.geometry, config.layers)
+    qualities = execute_model_pipeline(velocity_model, model_pipeline).qualities
+    # The layers check each chunk as it is computed.
+    with pytest.raises(ValueError, match=r"\.zarr is in EPSG:2193"):
+        qualities["grid"].vs.compute()
 
 
 def test_generate_in_utm_writes_a_utm_grid(utm_toml: Path, tmp_path: Path) -> None:

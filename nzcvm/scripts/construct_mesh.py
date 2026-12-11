@@ -18,12 +18,7 @@ import typer
 import xarray as xr
 from pyproj import CRS
 
-from nzcvm.coordinates import (
-    DEFAULT_CRS,
-    WGS84_EPSG,
-    check_crs,
-    warn_unrecorded_crs,
-)
+from nzcvm.coordinates import DEFAULT_CRS, WGS84_EPSG, check_crs
 from nzcvm.layers.coastline import read_coastline
 from nzcvm.models.mesh import (
     ModelType,
@@ -740,10 +735,8 @@ def basin_polygon(
     )
     shapely.prepare(internal_poly)
     if smoothing > 0 and coastline:
-        coastline_poly, coastline_crs = read_coastline(coastline)
-        if coastline_crs is None:
-            warn_unrecorded_crs([str(coastline)])
-        check_crs(coastline_crs or DEFAULT_CRS, crs, str(coastline))
+        coastline_poly = read_coastline(coastline)
+        check_crs(f"EPSG:{shapely.get_srid(coastline_poly)}", crs, str(coastline))
         buffer = shapely.buffer(
             shapely.difference(internal_poly, coastline_poly), smoothing
         )
@@ -1214,7 +1207,7 @@ def main(
         triangulation,
         # The full-resolution query topography under the basin bounds the
         # elevation its meshes can occupy, which the model tree prunes on.
-        surface_range(topography, polygon_bbox(region, crs), crs),
+        surface_range(topography, polygon_bbox(region, crs)),
         crs,
     )
     options = MeshOptions(culling_volume, layered)

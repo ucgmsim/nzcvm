@@ -9,7 +9,7 @@ import xarray as xr
 from xarray_dataclasses import AsDataset, Attr, Coord, Data, DataOptions
 
 from nzcvm.components import Component
-from nzcvm.coordinates import DEFAULT_CRS, Coordinate
+from nzcvm.coordinates import Coordinate
 
 
 class Grid(xr.Dataset):
@@ -49,13 +49,24 @@ class GridSchema(AsDataset):
     bottom_left_lat: Attr[np.float32]
 
     #: The projected CRS of ``x``, ``y`` and :attr:`geometry`, as
-    #: :func:`~nzcvm.coordinates.crs_name` gives it. A grid written before
-    #: grids recorded their CRS reads as :data:`~nzcvm.coordinates.DEFAULT_CRS`.
-    crs: Attr[str] = DEFAULT_CRS
+    #: :func:`~nzcvm.coordinates.crs_name` gives it. The layers that read
+    #: projected data check it against their data's.
+    crs: Attr[str]
 
     @classmethod
     def from_dataset(cls, dataset: xr.Dataset) -> Grid:
-        """Parses, validates, and builds a Grid from a standard xr.Dataset."""
+        """Parses, validates, and builds a Grid from a standard xr.Dataset.
+
+        Raises
+        ------
+        ValueError
+            If *dataset* has no ``crs`` attribute.
+        """
+        if "crs" not in dataset.attrs:
+            raise ValueError(
+                "The grid has no crs attribute, so its projected CRS is unknown. "
+                "Generate the velocity model again to record it."
+            )
         dset = cls.new(
             **dataset.data_vars,  # ty: ignore[invalid-argument-type]
             nominal_depth=dataset[Coordinate.NOMINAL_DEPTH],

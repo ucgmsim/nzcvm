@@ -9,18 +9,11 @@ import numpy as np
 import shapely
 import shapely.ops
 import xarray as xr
-from pyproj import CRS
 from shapely import Geometry
 
 from nzcvm import registry
 from nzcvm.config.layers.coastline import CoastlineConfig
-from nzcvm.coordinates import (
-    DEFAULT_CRS,
-    Coordinate,
-    check_crs,
-    crs_name,
-    warn_unrecorded_crs,
-)
+from nzcvm.coordinates import Coordinate, check_crs
 from nzcvm.layers.core import Layer
 from nzcvm.nzcvm import coastline as build_coastline  # ty: ignore[unresolved-import]
 from nzcvm.query import ModelRange
@@ -33,11 +26,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def read_coastline(path: Path) -> tuple[shapely.Geometry, str | None]:
-    """Read a coastline from gzipped WKB, and the CRS it records.
-
-    The coastline records its CRS as the SRID of extended WKB (EWKB), the
-    EPSG code of its projected CRS.
+def read_coastline(path: Path) -> shapely.Geometry:
+    """Read a coastline from gzipped extended WKB (EWKB).
 
     Parameters
     ----------
@@ -46,47 +36,46 @@ def read_coastline(path: Path) -> tuple[shapely.Geometry, str | None]:
 
     Returns
     -------
-    geometry : shapely.Geometry
-        The land, in the coastline's CRS.
-    crs : str or None
-        The CRS as :func:`~nzcvm.coordinates.crs_name` gives it, or None for
-        plain WKB, as every coastline written before coastlines recorded their
-        CRS is.
+    shapely.Geometry
+        The land, whose SRID (:func:`shapely.get_srid`) is the EPSG code of
+        its projected CRS.
+
+    Raises
+    ------
+    ValueError
+        If the coastline has no SRID.
     """
     with gzip.open(path) as handle:
         geometry = shapely.from_wkb(handle.read())
-    srid = int(shapely.get_srid(geometry))
-    return geometry, crs_name(CRS.from_epsg(srid)) if srid else None
+    if not shapely.get_srid(geometry):
+        raise ValueError(
+            f"{path} has no SRID, so its projected CRS is unknown. Write it "
+            "with nzcvm.layers.coastline.write_coastline, which records it."
+        )
+    return geometry
 
 
-def write_coastline(path: Path, geometry: shapely.Geometry, crs: CRS | str) -> None:
-    """Write a coastline as gzipped EWKB that records its CRS.
+def write_coastline(path: Path, geometry: shapely.Geometry) -> None:
+    """Write a coastline as gzipped extended WKB (EWKB), which keeps its SRID.
 
     Parameters
     ----------
     path :
         Destination file.
     geometry :
-        The land, in *crs*.
-    crs :
-        Projected CRS of *geometry*.
+        The land, with the EPSG code of its projected CRS as its SRID
+        (:func:`shapely.set_srid`).
 
     Raises
     ------
     ValueError
-        If *crs* has no EPSG code, which EWKB needs.
+        If *geometry* has no SRID.
     """
-    epsg = CRS(crs).to_epsg()
-    if epsg is None:
-        raise ValueError(
-            f"A coastline records its CRS as an EPSG code, and {crs_name(crs)} "
-            "has none."
-        )
+    if not shapely.get_srid(geometry):
+        raise ValueError("The coastline has no SRID to record its projected CRS.")
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wb") as handle:
-        handle.write(
-            shapely.to_wkb(shapely.set_srid(geometry, epsg), include_srid=True)
-        )
+        handle.write(shapely.to_wkb(geometry, include_srid=True))
 
 
 def _extract_segments(geometry: shapely.Geometry) -> np.ndarray:
@@ -123,26 +112,12 @@ class CoastlineLayer(Layer[CoastlineConfig], config_cls=CoastlineConfig):
         self, config: CoastlineConfig, geometry: Geometry, next_layer: Layer
     ) -> None:
         super().__init__(config, geometry, next_layer)
-        land, self.crs = read_coastline(config.coastline)
+        land = read_coastline(config.coastline)
+        self.crs = f"EPSG:{shapely.get_srid(land)}"
         coastline = shapely.ops.orient(land, sign=1.0)
         segments = _extract_segments(coastline).astype(np.float32)
         self.coastline = build_coastline(segments)
         logger.debug("Indexed %d coastline segments", len(self.coastline))
-
-    def check_crs(self, crs: CRS) -> None:
-        """Check that the coastline is in the grid's CRS, *crs*.
-
-        A coastline without a recorded CRS is read as
-        :data:`~nzcvm.coordinates.DEFAULT_CRS`, with a warning.
-
-        Raises
-        ------
-        ValueError
-            If it is in another CRS.
-        """
-        if self.crs is None:
-            warn_unrecorded_crs([str(self.config.coastline)])
-        check_crs(self.crs or DEFAULT_CRS, crs, str(self.config.coastline))
 
     def __getstate__(self):
         # The Rust index has no Python representation, so hand dask a registry
@@ -179,6 +154,7 @@ class CoastlineLayer(Layer[CoastlineConfig], config_cls=CoastlineConfig):
     def __call__(
         self, grid: Grid, model_range: ModelRange = ModelRange.ALL
     ) -> Qualities:
+        check_crs(self.crs, grid.attrs["crs"], str(self.config.coastline))
         grid[Coordinate.COASTLINE] = self._distance(
             grid.x.isel({Coordinate.K: 0}), grid.y.isel({Coordinate.K: 0})
         )

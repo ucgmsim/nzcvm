@@ -461,6 +461,7 @@ def _tetra_mesh(path: Path, offset: float, vertical: str = "elevation") -> Path:
             "name": path.stem,
             "vertical": vertical,
             "aabb": [offset] * 3 + [offset + 100] * 3,
+            "crs": "EPSG:2193",
         },
     )
     dataset.to_netcdf(path)

@@ -21,7 +21,7 @@ import shapely.ops
 import typer
 
 from nzcvm import synthetic
-from nzcvm.coordinates import DEFAULT_CRS, WGS84_EPSG
+from nzcvm.coordinates import DEFAULT_CRS, WGS84_EPSG, epsg_code
 from nzcvm.layers.coastline import write_coastline
 from nzcvm.scripts._crs import CRSOption
 
@@ -82,8 +82,11 @@ def write_wgs84_polygon(
         The projected polygon this wrote.
     """
     to_crs = pyproj.Transformer.from_crs(WGS84_EPSG, crs, always_xy=True)
-    projected = shapely.ops.transform(to_crs.transform, shapely.Polygon(vertices))
-    write_coastline(path, projected, crs)
+    projected = shapely.set_srid(
+        shapely.ops.transform(to_crs.transform, shapely.Polygon(vertices)),
+        epsg_code(crs),
+    )
+    write_coastline(path, projected)
     return projected
 
 

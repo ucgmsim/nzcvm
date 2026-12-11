@@ -84,18 +84,18 @@ def raster_crs(raster: xr.Dataset) -> CRS:
     Returns
     -------
     CRS
-        The raster's CRS, or :data:`~nzcvm.coordinates.DEFAULT_CRS` if it
-        records none.
+        The raster's CRS.
 
     Raises
     ------
     ValueError
-        If the raster's CRS isn't projected.
+        If the raster has no CRS, or its CRS isn't projected.
     """
-    crs = raster.rio.crs
-    if crs is None:
-        return CRS(DEFAULT_CRS)
-    crs = CRS(crs)
+    if raster.rio.crs is None:
+        raise ValueError(
+            "The raster has no CRS. Assign it one first, as with gdal_edit.py -a_srs."
+        )
+    crs = CRS(raster.rio.crs)
     if not crs.is_projected:
         raise ValueError(
             f"The raster is in {crs.name}, which isn't projected. Warp it into a "

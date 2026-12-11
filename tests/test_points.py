@@ -6,7 +6,6 @@ so every expected depth follows by hand.
 
 from __future__ import annotations
 
-import gzip
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +23,7 @@ from nzcvm.coordinates import Coordinate
 from nzcvm.ely_taper import ely_vs_profile
 from nzcvm.grids.grid import GridSchema
 from nzcvm.grids.points import points_grid
+from nzcvm.layers.coastline import write_coastline
 from nzcvm.layers.dummy import ConstantLayer
 from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.surface import Surface
@@ -57,7 +57,7 @@ def _surface(values: np.ndarray) -> xr.Dataset:
     return xr.Dataset(
         {"z": (("y", "x"), values.astype(np.float32))},
         coords={"x": NODES, "y": NODES},
-        attrs={"frame": FRAME},
+        attrs={"frame": FRAME, "crs": "EPSG:2193"},
     )
 
 
@@ -175,8 +175,7 @@ def ely_inputs(tmp_path: Path) -> tuple[Path, Path]:
     vs30 = tmp_path / "vs30.zarr"
     _surface(np.full((3, 3), VS30)).to_zarr(vs30, mode="w")
     coastline = tmp_path / "coastline.wkb.gz"
-    with gzip.open(coastline, "wb") as handle:
-        handle.write(shapely.to_wkb(GEOMETRY))
+    write_coastline(coastline, shapely.set_srid(GEOMETRY, 2193))
     return vs30, coastline
 
 

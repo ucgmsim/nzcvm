@@ -21,8 +21,6 @@ See Also
 nzcvm.velocity_model.ModelMetadata : Stores coordinate-system parameters alongside model metadata.
 """
 
-import warnings
-from collections.abc import Sequence
 from enum import StrEnum, auto
 
 import numpy as np
@@ -63,9 +61,7 @@ NO_ORIGIN = 0
 WGS84_EPSG = 4326
 NZGD2000_EPSG = 4167
 
-#: The projected CRS of a data file that doesn't record one: NZTM2000.  Every
-#: surface, mesh, coastline and grid written before files recorded their CRS
-#: is in it, and every data tool defaults to it.
+#: The projected CRS the data tools write in unless given another: NZTM2000.
 DEFAULT_CRS = "EPSG:2193"
 
 
@@ -88,25 +84,29 @@ def crs_name(crs: CRS | str) -> str:
     return CRS(crs).to_string()
 
 
-def warn_unrecorded_crs(sources: Sequence[str]) -> None:
-    """Warn that *sources* don't record a CRS, so read as :data:`DEFAULT_CRS`.
+def epsg_code(crs: CRS | str) -> int:
+    """The EPSG code of *crs*, which a coastline records as its SRID.
 
-    Parameters
-    ----------
-    sources :
-        Names of the data files without a CRS, such as their paths.  No
-        warning if empty.
+    Raises
+    ------
+    ValueError
+        If *crs* isn't exactly an EPSG CRS.
+
+    Examples
+    --------
+    >>> epsg_code("EPSG:2193")
+    2193
     """
-    if not sources:
-        return
-    warnings.warn(
-        f"{len(sources)} data file(s) record no CRS, so nzcvm reads them as "
-        f"{DEFAULT_CRS} (NZTM2000), as every file written before files recorded "
-        f"their CRS is: {', '.join(sources)}. Rewrite them with the data tools "
-        "to record it.",
-        UserWarning,
-        stacklevel=2,
-    )
+    # Only an exact match. By default to_epsg also gives the code of the
+    # nearest CRS, and the surfaces and meshes built with the same --crs
+    # wouldn't record that one.
+    code = CRS(crs).to_epsg(min_confidence=100)
+    if code is None:
+        raise ValueError(
+            f"A coastline records its CRS as an EPSG code, and {crs_name(crs)} "
+            "has none."
+        )
+    return code
 
 
 def check_crs(data_crs: CRS | str, crs: CRS | str, source: str) -> None:
@@ -137,7 +137,10 @@ def check_crs(data_crs: CRS | str, crs: CRS | str, source: str) -> None:
     ...
     ValueError: dem.zarr is in EPSG:32760, but it is read in EPSG:2193. ...
     """
-    if CRS(data_crs) != CRS(crs):
+    # Files record crs_name's string, so the same CRS is nearly always the
+    # same string. That makes the check cheap enough for a layer to run it on
+    # every chunk (0.05 us, against 14 us to build and compare two CRSs).
+    if data_crs != crs and CRS(data_crs) != CRS(crs):
         raise ValueError(
             f"{source} is in {crs_name(data_crs)}, but it is read in "
             f"{crs_name(crs)}. nzcvm doesn't reproject data: rebuild it in "

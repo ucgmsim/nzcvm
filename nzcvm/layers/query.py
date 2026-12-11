@@ -8,13 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import shapely
-from pyproj import CRS
 from shapely import Geometry
 
 from nzcvm.config.layers.query import QueryLayerConfig
-from nzcvm.coordinates import DEFAULT_CRS, check_crs, warn_unrecorded_crs
+from nzcvm.coordinates import check_crs
 from nzcvm.layers.core import Layer
-from nzcvm.models.mesh import read_mesh_crs, read_mesh_geometry
+from nzcvm.models.mesh import MESH_WITHOUT_CRS, read_mesh_attrs
 from nzcvm.models.model import ModelTree
 from nzcvm.query import ModelRange
 
@@ -25,13 +24,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _model_intersects_geometry(model_path: Path, geometry: Geometry) -> bool:
-    model_geometry = read_mesh_geometry(model_path)
-    if model_geometry is None:
+def _footprint_intersects(footprint: str | None, geometry: Geometry) -> bool:
+    """Whether a mesh's ``geometry`` attribute, as stored, meets *geometry*."""
+    if footprint is None:
         # No geometry recorded (say, a whole-domain tomography model) means
         # the model has no bounds to prune against, so always load it.
         return True
-    return shapely.intersects(model_geometry, geometry)
+    return shapely.intersects(shapely.from_wkb(footprint), geometry)
 
 
 def _find_models(model_path: Path, globs: Sequence[str]) -> list[Path]:
@@ -71,11 +70,21 @@ class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
         self, config: QueryLayerConfig, geometry: Geometry, next_layer: Layer
     ) -> None:
         super().__init__(config, geometry, next_layer)
-        models = [
-            p
-            for p in _find_models(config.model_path, config.model_globs)
-            if _model_intersects_geometry(p, geometry)
-        ]
+        #: A model in each CRS the models record, to name if a grid is in
+        #: another. One entry, unless the models disagree.
+        self.crs_sources: dict[str, Path] = {}
+        models = []
+        for path in _find_models(config.model_path, config.model_globs):
+            # One read gives the footprint and the CRS. Opening a store is
+            # what discovery waits on (see read_mesh_attrs), so don't open the
+            # selected ones a second time.
+            attrs = read_mesh_attrs(path)
+            if not _footprint_intersects(attrs.get("geometry"), geometry):
+                continue
+            if "crs" not in attrs:
+                raise ValueError(f"{path}: {MESH_WITHOUT_CRS}")
+            self.crs_sources.setdefault(attrs["crs"], path)
+            models.append(path)
         if not models:
             # An empty model tree queries as zeros everywhere. Fail here so a
             # missing model doesn't pass silently.
@@ -86,27 +95,7 @@ class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
         logger.info(
             f"Loading {len(models)} models ({', '.join(str(m) for m in sorted(models))}) for querying"
         )
-        #: The CRS each model records, or None for one that records none.
-        self.model_crs = {path: read_mesh_crs(path) for path in models}
         self.model = ModelTree.load_models(models)
-
-    def check_crs(self, crs: CRS) -> None:
-        """Check that every model this layer loaded is in the grid's CRS, *crs*.
-
-        A model that doesn't record a CRS is read as
-        :data:`~nzcvm.coordinates.DEFAULT_CRS`, with a warning.
-
-        Raises
-        ------
-        ValueError
-            If a model is in another CRS.
-        """
-        unrecorded = sorted(
-            str(path) for path, name in self.model_crs.items() if not name
-        )
-        warn_unrecorded_crs(unrecorded)
-        for path, name in sorted(self.model_crs.items()):
-            check_crs(name or DEFAULT_CRS, crs, str(path))
 
     def __call__(
         self,
@@ -122,7 +111,14 @@ class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
             ``depth`` below the topography, which basins read.
         model_range :
             Priority range used for the query.
+
+        Raises
+        ------
+        ValueError
+            If a model isn't in the grid's CRS.
         """
+        for crs, path in self.crs_sources.items():
+            check_crs(crs, grid.attrs["crs"], str(path))
 
         logger.debug("Beginning query layer query with model_range=%s", model_range)
         # Grid variables are on (i, j, k), so query_many returns Qualities.

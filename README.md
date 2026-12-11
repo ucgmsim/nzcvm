@@ -166,13 +166,15 @@ meshes, and coastline a model reads must all be in the projected CRS of its
 grid (`grid.orientation.crs` or `grid.projection.crs`). Each file records its
 CRS (a surface or mesh in its `crs` attribute, a coastline as the EPSG code
 in its extended WKB, an output grid in its `crs` attribute). If one is in
-another CRS, `nzcvm generate` stops with an error that gives the file. A file
-written before files recorded their CRS reads as EPSG:2193 (NZTM2000), with a
-warning.
+another CRS, the layer that reads it stops with an error that gives the file.
+A file that doesn't record its CRS doesn't load: rebuild it with the tools,
+which record it.
 
-`nzcvm surface convert`, `nzcvm basin main`, `nzcvm tomography convert` and
-`nzcvm synthetic coastline` take `--crs`, which defaults to EPSG:2193.
-`nzcvm convert-tiff` records the CRS of the raster itself. In the CRS a
+`nzcvm surface convert`, `nzcvm basin main`, `nzcvm tomography convert`,
+`nzcvm coastline main` and `nzcvm synthetic coastline` take `--crs`, which
+defaults to EPSG:2193.
+`nzcvm convert-tiff` records the CRS of the raster itself, so the raster
+needs one. In the CRS a
 tomography model registers, its mesh keeps the model's frame. In any other
 CRS, each node is at its latitude and longitude, projected.
 
@@ -855,6 +857,7 @@ Pass the result straight to a pipeline:
 ```python
 from pathlib import Path
 
+        crs="EPSG:2193",
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.layers.pipeline import build_pipeline
 
