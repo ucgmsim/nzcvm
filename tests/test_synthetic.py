@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from nzcvm import synthetic
-from nzcvm.layers.coastline import _read_compressed_shapely_wkb
+from nzcvm.layers.coastline import read_coastline
 from nzcvm.models.surface import read_surface_file
 from nzcvm.scripts import construct_mesh
 from nzcvm.scripts.convert_tomography import (
@@ -214,7 +214,8 @@ def test_coastline_reads_back_projected(tmp_path: Path) -> None:
     path = tmp_path / "coastline.wkb.gz"
     _invoke("coastline", path)
 
-    polygon = _read_compressed_shapely_wkb(path)
+    polygon, crs = read_coastline(path)
+    assert crs == "EPSG:2193"
     assert polygon.is_valid
     # NZTM eastings and northings, not degrees.
     _, _, max_x, max_y = polygon.bounds

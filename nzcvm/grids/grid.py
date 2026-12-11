@@ -9,7 +9,7 @@ import xarray as xr
 from xarray_dataclasses import AsDataset, Attr, Coord, Data, DataOptions
 
 from nzcvm.components import Component
-from nzcvm.coordinates import Coordinate
+from nzcvm.coordinates import DEFAULT_CRS, Coordinate
 
 
 class Grid(xr.Dataset):
@@ -47,6 +47,11 @@ class GridSchema(AsDataset):
 
     bottom_left_lon: Attr[np.float32]
     bottom_left_lat: Attr[np.float32]
+
+    #: The projected CRS of ``x``, ``y`` and :attr:`geometry`, as
+    #: :func:`~nzcvm.coordinates.crs_name` gives it. A grid written before
+    #: grids recorded their CRS reads as :data:`~nzcvm.coordinates.DEFAULT_CRS`.
+    crs: Attr[str] = DEFAULT_CRS
 
     @classmethod
     def from_dataset(cls, dataset: xr.Dataset) -> Grid:

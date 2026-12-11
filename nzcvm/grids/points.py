@@ -22,7 +22,7 @@ import xarray as xr
 
 from nzcvm.config.grids.model import Projection
 from nzcvm.config.grids.terrain import Solver
-from nzcvm.coordinates import Coordinate
+from nzcvm.coordinates import Coordinate, crs_name
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.models.surface import Surface
 
@@ -190,6 +190,7 @@ def _lay_out_points(
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=np.float32(min_lon),
         bottom_left_lat=np.float32(min_lat),
+        crs=crs_name(projection.crs),
     )
     # Layers that read the top of each column, like the Ely taper, select it
     # by `k`, and each point is the top of its own column.

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import xarray as xr
+from pyproj import CRS
 from shapely import Geometry
 
 from nzcvm.config.layers.core import LayerConfig
@@ -43,7 +44,32 @@ class _SentinelLayer(Layer[_SentinelConfig]):
         raise e
 
 
-def build_pipeline(geometry: Geometry, configs: list[LayerConfig]) -> Layer:
+def build_pipeline(
+    geometry: Geometry, configs: list[LayerConfig], crs: CRS | None = None
+) -> Layer:
+    """Build the layers of *configs* into a pipeline over *geometry*.
+
+    Parameters
+    ----------
+    geometry :
+        Footprint of the grids the pipeline will see, in their CRS.
+    configs :
+        The layers, outermost first.
+    crs :
+        The projected CRS of the grids.  If given, each layer checks, as it
+        is built, that the data it read is in it (see
+        :meth:`~nzcvm.layers.core.Layer.check_crs`).
+
+    Returns
+    -------
+    Layer
+        The outermost layer.
+
+    Raises
+    ------
+    ValueError
+        If *configs* is empty, or a layer's data isn't in *crs*.
+    """
     if not configs:
         raise ValueError("Pipeline configuration list cannot be empty.")
 
@@ -52,6 +78,8 @@ def build_pipeline(geometry: Geometry, configs: list[LayerConfig]) -> Layer:
     for config in reversed(configs):
         layer_type = layer_from_config(config)
         pipeline = layer_type(config, geometry, pipeline)
+        if crs is not None:
+            pipeline.check_crs(crs)
 
     return pipeline
 

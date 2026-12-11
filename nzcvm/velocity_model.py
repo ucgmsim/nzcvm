@@ -3,12 +3,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Self
 
+import pyproj
 import shapely
 import xarray as xr
 
 from nzcvm.config.metadata import ModelMetadata
 from nzcvm.config.velocity_model import VelocityModelConfig
-from nzcvm.coordinates import Coordinate
+from nzcvm.coordinates import DEFAULT_CRS, Coordinate
 from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.qualities import Qualities, QualitiesSchema
@@ -33,6 +34,22 @@ class VelocityModel:
     @property
     def geometry(self) -> shapely.Geometry:
         return shapely.union_all([grid.geometry for grid in self.grids.values()])
+
+    @property
+    def crs(self) -> pyproj.CRS:
+        """The projected CRS every grid of the model is in.
+
+        Raises
+        ------
+        ValueError
+            If the model has no grids, or its grids are in different CRSs.
+        """
+        names = {grid.attrs.get("crs", DEFAULT_CRS) for grid in self.grids.values()}
+        if len(names) != 1:
+            raise ValueError(
+                f"A velocity model's grids must share one CRS, not {sorted(names)}."
+            )
+        return pyproj.CRS(names.pop())
 
     @classmethod
     def from_config(cls, config: VelocityModelConfig) -> Self:

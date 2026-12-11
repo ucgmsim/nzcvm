@@ -17,9 +17,11 @@ import numpy as np
 import shapely
 import xarray as xr
 import zarr
+from pyproj import CRS
 from xarray_dataclasses import AsDataset, Attr, Coord, Data, DataOptions
 from zarr.codecs import Blosc
 
+from nzcvm.coordinates import DEFAULT_CRS, crs_name
 from nzcvm.xarray import encode
 
 I = Literal["i"]
@@ -91,19 +93,41 @@ def read_mesh_geometry(path: Path) -> shapely.Geometry | None:
     shapely.errors.ShapelyError
         If the attribute isn't WKB.
     """
+    value = _read_mesh_attr(path, "geometry")
+    if value is None:
+        return None
+    return shapely.from_wkb(value)
+
+
+def read_mesh_crs(path: Path) -> str | None:
+    """Read the CRS of the mesh stored at `path` without loading the mesh.
+
+    Parameters
+    ----------
+    path :
+        A mesh store written by ``to_zarr``. For any other file this falls back
+        to :func:`xarray.open_dataset`.
+
+    Returns
+    -------
+    str or None
+        The ``crs`` attribute :class:`TetrahedralMeshSchema` reads, or None
+        for a mesh written before meshes recorded their CRS.
+    """
+    return _read_mesh_attr(path, "crs")
+
+
+def _read_mesh_attr(path: Path, name: str) -> Any:
+    """Read the attribute *name* of the mesh at *path*, or None without it."""
     if path.is_dir():
         # A zarr store. Reading the root attributes takes one small file, where
         # xarray would open every array to build a Dataset: 3.6 ms against
         # 12.2 ms per store on the synthetic root (local disk). With the store
         # walk in query.py, this took the first Canterbury build_pipeline on
         # the real model (NFS, 9 of 76 stores selected) from 8.1 s to 4.2 s.
-        value = zarr.open_group(path, mode="r").attrs.get("geometry")
-    else:
-        with xr.open_dataset(path) as dataset:
-            value = dataset.attrs.get("geometry")
-    if value is None:
-        return None
-    return shapely.from_wkb(value)
+        return zarr.open_group(path, mode="r").attrs.get(name)
+    with xr.open_dataset(path) as dataset:
+        return dataset.attrs.get(name)
 
 
 class TetrahedralMesh(xr.Dataset):
@@ -178,6 +202,13 @@ class TetrahedralMeshSchema(AsDataset):
 
     transform: Attr[np.ndarray | None] = None
     geometry: Attr[shapely.Geometry | None] = None
+    #: The projected CRS of the points the mesh is queried at, and of
+    #: :attr:`geometry` and :attr:`aabb`: ``transform``, if any, maps from it
+    #: into the vertices' frame. An authority string such as
+    #: ``"EPSG:2193"``, as :func:`~nzcvm.coordinates.crs_name` gives. None for
+    #: a mesh written before meshes recorded their CRS, which is read as
+    #: :data:`~nzcvm.coordinates.DEFAULT_CRS`.
+    crs: Attr[str | None] = None
     __dataoptions__ = DataOptions(TetrahedralMesh)
 
     @classmethod
@@ -252,9 +283,8 @@ class StructuredMesh(xr.Dataset):
 #: The frame of an upright raster: its ``x`` and ``y`` are its CRS's.
 UPRIGHT_FRAME = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 
-#: The CRS of a surface that doesn't record one: NZTM2000.  Every surface
-#: store written before surfaces recorded their CRS is in it.
-DEFAULT_SURFACE_CRS = "EPSG:2193"
+#: The CRS of a surface that doesn't record one: :data:`~nzcvm.coordinates.DEFAULT_CRS`.
+DEFAULT_SURFACE_CRS = DEFAULT_CRS
 
 
 @dataclass
@@ -293,7 +323,7 @@ def surface_mesh(
     x: Any,
     y: Any,
     frame: tuple[float, ...] = UPRIGHT_FRAME,
-    crs: str = DEFAULT_SURFACE_CRS,
+    crs: CRS | str = DEFAULT_SURFACE_CRS,
 ) -> StructuredMesh:
     """Build a :class:`StructuredMesh` from its values and frame coordinates.
 
@@ -323,7 +353,7 @@ def surface_mesh(
         x=np.asarray(x, dtype=np.float64),
         name=name,
         frame=[float(v) for v in frame],
-        crs=crs,
+        crs=crs_name(crs),
     )
 
 
@@ -344,6 +374,7 @@ def make_mesh(
     field_data: dict[str, np.ndarray],
     geometry: shapely.Geometry | None,
     depth_profile: dict[str, np.ndarray] | None = None,
+    crs: CRS | str = DEFAULT_CRS,
 ) -> TetrahedralMesh:
     """Create a :class:`TetrahedralMesh`.
 
@@ -378,6 +409,9 @@ def make_mesh(
         The :class:`DepthProfileSchema` variables (``depth`` and the
         ``profile_*`` arrays), required when any cell has type
         :attr:`ModelType.DEPTH_PROFILE`.
+    crs :
+        The projected CRS the mesh is queried in (see
+        :attr:`TetrahedralMeshSchema.crs`). Stored as the ``crs`` attribute.
 
     Returns
     -------
@@ -401,6 +435,7 @@ def make_mesh(
         j=j,
         k=k,
         geometry=geometry,
+        crs=crs_name(crs),
         **cell_data,
         **field_data,
     )

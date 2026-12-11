@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import xarray as xr
+from pyproj import CRS
 from shapely import Geometry
 
 from nzcvm import qualities
@@ -35,6 +36,16 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         # grows with the geometry, up to the whole Vs30 grid. A lookup
         # outside the window still reads the store.
         self.interpolator = Surface.load(config.vs30).hold(geometry.bounds)
+
+    def check_crs(self, crs: CRS) -> None:
+        """Check that the Vs30 surface is in the grid's CRS, *crs*.
+
+        Raises
+        ------
+        ValueError
+            If it isn't.
+        """
+        self.interpolator.check_crs(crs)
 
     def __call__(
         self,

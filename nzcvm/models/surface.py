@@ -24,6 +24,7 @@ import xarray as xr
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.tree import Tree
 
+from nzcvm.coordinates import check_crs, warn_unrecorded_crs
 from nzcvm.models.mesh import DEFAULT_SURFACE_CRS
 from nzcvm.nzcvm import (  # ty: ignore[unresolved-import]
     StructuredGrid,
@@ -102,8 +103,23 @@ class Surface:
     held: HeldNodes | None = field(default=None, repr=False)
 
     @classmethod
-    def from_dataset(cls, mesh: xr.Dataset) -> Self:
-        """Build a surface over *mesh* (see :class:`~nzcvm.models.mesh.StructuredMeshSchema`)."""
+    def from_dataset(cls, mesh: xr.Dataset, source: str | None = None) -> Self:
+        """Build a surface over *mesh* (see :class:`~nzcvm.models.mesh.StructuredMeshSchema`).
+
+        Parameters
+        ----------
+        mesh :
+            The surface's dataset.
+        source :
+            Where *mesh* came from, for a warning that it records no CRS.
+            Defaults to its name.
+
+        Returns
+        -------
+        Self
+            The surface, in the CRS *mesh* records, or
+            :data:`~nzcvm.coordinates.DEFAULT_CRS` if it records none.
+        """
         z = mesh.z
         # A plain reversed slice, unlike sortby, keeps lazy reads basic.
         for axis in ("y", "x"):
@@ -112,6 +128,8 @@ class Surface:
         # The frame acts on (X, Y, 1).
         frame = np.asarray(mesh.attrs["frame"], dtype=np.float64).reshape(2, 3)
         # A store written before surfaces recorded their CRS is in NZTM.
+        if "crs" not in mesh.attrs:
+            warn_unrecorded_crs([source or f"surface {mesh.attrs.get('name')!r}"])
         crs = pyproj.CRS(mesh.attrs.get("crs", DEFAULT_SURFACE_CRS))
         return cls(z, frame, crs)
 
@@ -131,7 +149,7 @@ class Surface:
         """
         # cache=False, or one read of the whole array would keep it all.
         dataset = xr.open_dataset(path, engine="zarr", chunks=None, cache=False)
-        return cls.from_dataset(dataset)
+        return cls.from_dataset(dataset, str(path))
 
     def hold(self, bounds: tuple[float, float, float, float] | None = None) -> Self:
         """This surface with the nodes covering *bounds* held in memory.
@@ -622,7 +640,9 @@ def _window(
 
 
 def surface_range(
-    surface_path: Path, bbox: tuple[float, float, float, float]
+    surface_path: Path,
+    bbox: tuple[float, float, float, float],
+    crs: pyproj.CRS | str | None = None,
 ) -> tuple[float, float]:
     """The least and greatest depth of a surface around *bbox*, at full resolution.
 
@@ -632,24 +652,45 @@ def surface_range(
         Zarr surface or HDF5 elevation file.
     bbox :
         ``(min_lat, max_lat, min_lon, max_lon)`` to read.
+    crs :
+        The projected CRS to read the surface in, as for
+        :func:`read_surface_window`.
 
     Returns
     -------
     tuple of float
         ``(min, max)`` depth over the nodes covering *bbox*.
+
+    Raises
+    ------
+    ValueError
+        If a Zarr surface isn't in *crs*.
     """
     if surface_path.suffix != ".zarr":
-        z = np.asarray(read_surface_file(surface_path, bbox=bbox).values)
+        z = np.asarray(
+            read_surface_file(
+                surface_path, bbox=bbox, crs=DEFAULT_SURFACE_CRS if crs is None else crs
+            ).values
+        )
     else:
         # Lazily indexed, so this reads only the window.
-        z = _window(Surface.load(surface_path), bbox).values
+        z = _window(_load_in(surface_path, crs), bbox).values
     return float(np.nanmin(z)), float(np.nanmax(z))
+
+
+def _load_in(surface_path: Path, crs: pyproj.CRS | str | None) -> Surface:
+    """Load the Zarr surface at *surface_path*, checking it's in *crs* if given."""
+    surface = Surface.load(surface_path)
+    if crs is not None:
+        check_crs(surface.crs, crs, str(surface_path))
+    return surface
 
 
 def read_surface_window(
     surface_path: Path,
     bbox: tuple[float, float, float, float] | None = None,
     spacing: float | None = None,
+    crs: pyproj.CRS | str | None = None,
 ) -> SurfaceGrid:
     """Read a surface, as depth (+z down), around *bbox* onto a projected grid.
 
@@ -671,15 +712,26 @@ def read_surface_window(
         Node spacing, in metres, to average a Zarr surface to. The nearest
         whole number of nodes makes a block. Defaults to the surface's own
         spacing. It has no effect on an HDF5 surface.
+    crs :
+        The projected CRS to read the surface in. An HDF5 surface's nodes
+        project into it, by default EPSG:2193 (NZTM2000). A Zarr surface
+        stays in the CRS it records, which must be *crs* if given.
 
     Returns
     -------
     SurfaceGrid
         The depths at projected nodes.
+
+    Raises
+    ------
+    ValueError
+        If a Zarr surface isn't in *crs*.
     """
     if surface_path.suffix != ".zarr":
-        return read_surface_file(surface_path, bbox=bbox)
-    surface = Surface.load(surface_path)
+        return read_surface_file(
+            surface_path, bbox=bbox, crs=DEFAULT_SURFACE_CRS if crs is None else crs
+        )
+    surface = _load_in(surface_path, crs)
     node_spacing = _node_spacing(surface.values)
     factor = 1 if spacing is None else max(1, round(spacing / node_spacing))
     z = _window(surface, bbox, factor)

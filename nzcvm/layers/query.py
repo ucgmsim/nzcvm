@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import shapely
+from pyproj import CRS
 from shapely import Geometry
 
 from nzcvm.config.layers.query import QueryLayerConfig
+from nzcvm.coordinates import DEFAULT_CRS, check_crs, warn_unrecorded_crs
 from nzcvm.layers.core import Layer
-from nzcvm.models.mesh import read_mesh_geometry
+from nzcvm.models.mesh import read_mesh_crs, read_mesh_geometry
 from nzcvm.models.model import ModelTree
 from nzcvm.query import ModelRange
 
@@ -84,7 +86,27 @@ class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
         logger.info(
             f"Loading {len(models)} models ({', '.join(str(m) for m in sorted(models))}) for querying"
         )
+        #: The CRS each model records, or None for one that records none.
+        self.model_crs = {path: read_mesh_crs(path) for path in models}
         self.model = ModelTree.load_models(models)
+
+    def check_crs(self, crs: CRS) -> None:
+        """Check that every model this layer loaded is in the grid's CRS, *crs*.
+
+        A model that records no CRS is read as
+        :data:`~nzcvm.coordinates.DEFAULT_CRS`, with a warning.
+
+        Raises
+        ------
+        ValueError
+            If a model is in another CRS.
+        """
+        unrecorded = sorted(
+            str(path) for path, name in self.model_crs.items() if not name
+        )
+        warn_unrecorded_crs(unrecorded)
+        for path, name in sorted(self.model_crs.items()):
+            check_crs(name or DEFAULT_CRS, crs, str(path))
 
     def __call__(
         self,
