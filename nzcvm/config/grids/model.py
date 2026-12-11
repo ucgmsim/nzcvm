@@ -2,9 +2,8 @@ import functools
 import warnings
 from dataclasses import dataclass, field
 
-import pyproj
 from mashumaro import field_options
-from pyproj import CRS, Proj, Transformer
+from pyproj import CRS, Geod, Proj, Transformer
 
 from nzcvm.config.core import ConfigObject
 from nzcvm.config.validation import CRSStrategy, Latitude, Longitude
@@ -91,7 +90,7 @@ class Model(Projection):
         # National datums tied to the ITRF, such as NZGD2000, GDA2020, ETRS89,
         # NAD83 or SIRGAS, convert to WGS84 with a null transformation, and
         # their north is WGS84's.  An older datum, such as NZGD49, shifts.
-        _, _, shift = pyproj.Geod(ellps="WGS84").inv(
+        _, _, shift = Geod(ellps="WGS84").inv(
             self.origin_lon, self.origin_lat, native_lon, native_lat
         )
         if shift > DATUM_SHIFT_TOLERANCE:
