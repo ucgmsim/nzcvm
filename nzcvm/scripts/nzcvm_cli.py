@@ -26,6 +26,7 @@ from nzcvm.layers import pipeline
 from nzcvm.layers.pipeline import execute_model_pipeline
 from nzcvm.logging import LogProgress, ResourceMonitor, configure_logging
 from nzcvm.scripts import (
+    coastline,
     construct_mesh,
     convert_tiff,
     convert_tomography,
@@ -178,6 +179,7 @@ app.add_typer(surface_cli.app, name="surface")
 app.add_typer(view.app, name="view")
 app.add_typer(convert_tiff.app, name="convert-tiff")
 app.add_typer(synthetic.app, name="synthetic")
+app.add_typer(coastline.app, name="coastline")
 
 
 @app.command(name="plugins")

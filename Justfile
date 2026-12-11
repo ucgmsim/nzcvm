@@ -253,7 +253,13 @@ copernicus_dem:
 dem:
     @test -d {{ dem }} || {{ surface }} {{ dem_tiles }}/nz_dem_30m.tif 1 {{ dem }} --flip
 
-resources: dem vs30
+# New Zealand's land from region_geo (the LINZ 1:50k coastline), in NZTM. The
+# box keeps the main islands and the islands near them, and leaves out the
+# subantarctic islands.
+coastline:
+    @test -f {{ coastline }} || uv run --extra coastline nzcvm coastline main {{ coastline }} --bbox 166.0 -47.5 179.0 -34.0
+
+resources: dem vs30 coastline
     rm -f resources.zip
     zip -qr resources.zip resources
 

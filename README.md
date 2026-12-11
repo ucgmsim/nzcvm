@@ -58,11 +58,12 @@ The extension compiles with the release profile by default. Set
 `nzcvm generate`. Commands with heavy, single-purpose dependencies need an
 optional extra, and say which one when it's missing:
 
-| Extra    | Installs                         | Needed for           |
-|----------|----------------------------------|----------------------|
-| `vis`    | pyvista                          | `nzcvm view`         |
-| `raster` | rioxarray (rasterio, GDAL)       | `nzcvm convert-tiff` |
-| `bench`  | geopandas, joblib, platformdirs  | `nzcvm tree-stats`   |
+| Extra       | Installs                         | Needed for           |
+|-------------|----------------------------------|----------------------|
+| `vis`       | pyvista                          | `nzcvm view`         |
+| `raster`    | rioxarray (rasterio, GDAL)       | `nzcvm convert-tiff` |
+| `coastline` | `region_geo` (geopandas)         | `nzcvm coastline`    |
+| `bench`     | geopandas, joblib, platformdirs  | `nzcvm tree-stats`   |
 
 ```sh
 pip install 'nzcvm[vis]'     # also installs pyvista
@@ -82,21 +83,27 @@ The config selects the grid, the layer chain, and the models to query. The
 output extension selects the writer. The preceding example needs `resources/`
 (DEM, Vs30, coastline) and `models/` to be present.
 
-The built `models/` directory is a release asset. Each
+Both are release assets. Each
 [release](https://github.com/ucgmsim/nzcvm/releases) has
-`models-vX.Y.Z.zip` and `sites-vX.Y.Z.zip` (the site database) as assets, each
-with a `.sha256` checksum file, and its description links `resources.zip`. The
+`models-vX.Y.Z.zip`, `resources-vX.Y.Z.zip` and `sites-vX.Y.Z.zip` (the site
+database) as assets, each with a `.sha256` checksum file. The
 [`vm-data-tip` prerelease](https://github.com/ucgmsim/nzcvm/releases/tag/vm-data-tip)
-holds `models-master.zip` and `sites-master.zip`, rebuilt on every push to
-master. Its files change without notice, so use a versioned release for
-anything you need to reproduce.
+holds `models-master.zip`, `resources-master.zip` and `sites-master.zip`,
+rebuilt on every push to master. Its files change without notice, so use a
+versioned release for anything you need to reproduce.
 
 ```sh
 tag=vX.Y.Z   # a release tag
-gh release download "$tag" --repo ucgmsim/nzcvm --pattern 'models-*'
-sha256sum --check "models-$tag.zip.sha256"
-unzip "models-$tag.zip"
+for kind in models resources; do
+    gh release download "$tag" --repo ucgmsim/nzcvm --pattern "$kind-*"
+    sha256sum --check "$kind-$tag.zip.sha256"
+    unzip "$kind-$tag.zip"
+done
 ```
+
+The coastline in `resources/` is New Zealand's land from
+[`region_geo`](https://github.com/ucgmsim/region_geo), written by
+`just coastline` (`nzcvm coastline main`, which needs the `coastline` extra).
 
 With no data to hand, build the synthetic dataset instead, then run against
 it:
@@ -118,6 +125,7 @@ uv run nzcvm generate examples/synthetic.toml synthetic/model.zarr
 | `nzcvm tomography`   | Convert a CSV-like tomography model to a tetrahedral mesh     |
 | `nzcvm surface`      | Convert an HDF5 surface onto an upright projected grid        |
 | `nzcvm convert-tiff` | Convert a GeoTIFF raster to a surface                         |
+| `nzcvm coastline`    | Build a coastline from the land polygons of `region_geo`      |
 | `nzcvm tree-stats`   | Benchmark BVH query performance                               |
 | `nzcvm synthetic`    | Write synthetic DEM, Vs30, basin, and tomography inputs       |
 | `nzcvm plugins`      | List available layers, grids, and formats, and their packages |
@@ -849,6 +857,7 @@ def transect_grid(
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=np.float32(174.7762),
         bottom_left_lat=np.float32(-41.2865),
+        crs="EPSG:2193",
     )
 ```
 
@@ -857,7 +866,6 @@ Pass the result straight to a pipeline:
 ```python
 from pathlib import Path
 
-        crs="EPSG:2193",
 from nzcvm.config.layers.query import QueryLayerConfig
 from nzcvm.layers.pipeline import build_pipeline
 
