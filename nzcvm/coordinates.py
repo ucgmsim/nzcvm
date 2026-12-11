@@ -25,7 +25,7 @@ from enum import StrEnum, auto
 
 import numpy as np
 import xarray as xr
-from pyproj import Transformer
+from pyproj import CRS, Transformer
 
 #: Homogeneous affine matrix: 3×3 on (x, y, 1) column vectors for 2-D
 #: transforms, or 4×4 on (x, y, z, 1) for 3-D. :func:`apply_affine_transform`
@@ -60,6 +60,93 @@ class Coordinate(StrEnum):
 NO_ORIGIN = 0
 WGS84_EPSG = 4326
 NZGD2000_EPSG = 4167
+
+#: The projected CRS the data tools write in unless given another: NZTM2000.
+DEFAULT_CRS = "EPSG:2193"
+
+
+# ---------------------------------------------------------------------------
+# The CRS data files record
+# ---------------------------------------------------------------------------
+
+
+def crs_name(crs: CRS | str) -> str:
+    """The string a data file records for *crs*.
+
+    An authority string, such as ``"EPSG:2193"``, where *crs* has one, as
+    :meth:`pyproj.CRS.to_string` gives.
+
+    Examples
+    --------
+    >>> crs_name(32760)
+    'EPSG:32760'
+    """
+    return CRS(crs).to_string()
+
+
+def epsg_code(crs: CRS | str) -> int:
+    """The EPSG code of *crs*, which a coastline records as its SRID.
+
+    Raises
+    ------
+    ValueError
+        If *crs* isn't exactly an EPSG CRS.
+
+    Examples
+    --------
+    >>> epsg_code("EPSG:2193")
+    2193
+    """
+    # Only an exact match. By default to_epsg also gives the code of the
+    # nearest CRS, and the surfaces and meshes built with the same --crs
+    # wouldn't record that one.
+    code = CRS(crs).to_epsg(min_confidence=100)
+    if code is None:
+        raise ValueError(
+            f"A coastline records its CRS as an EPSG code, and {crs_name(crs)} "
+            "has none."
+        )
+    return code
+
+
+def check_crs(data_crs: CRS | str, crs: CRS | str, source: str) -> None:
+    """Check that data in *data_crs* can be read in *crs*.
+
+    nzcvm reprojects neither data nor query points, so the two must be the
+    same CRS.
+
+    Parameters
+    ----------
+    data_crs :
+        The CRS the data file records.
+    crs :
+        The CRS it is read in, such as the grid's.
+    source :
+        Name of the data file, for the error.
+
+    Raises
+    ------
+    ValueError
+        If *data_crs* isn't *crs*.
+
+    Examples
+    --------
+    >>> check_crs("EPSG:2193", 2193, "dem.zarr")
+    >>> check_crs("EPSG:32760", "EPSG:2193", "dem.zarr")  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    ValueError: dem.zarr is in EPSG:32760, but it is read in EPSG:2193. ...
+    """
+    # Files record crs_name's string, so the same CRS is nearly always the
+    # same string. That makes the check cheap enough for a layer to run it on
+    # every chunk (0.05 us, against 14 us to build and compare two CRSs).
+    if data_crs != crs and CRS(data_crs) != CRS(crs):
+        raise ValueError(
+            f"{source} is in {crs_name(data_crs)}, but it is read in "
+            f"{crs_name(crs)}. nzcvm doesn't reproject data: rebuild it in "
+            f"{crs_name(crs)} with the data tools' --crs option, or give the "
+            "grid its CRS."
+        )
 
 
 # ---------------------------------------------------------------------------

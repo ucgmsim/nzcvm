@@ -10,8 +10,6 @@ and a 2-D scalar. ``nzcvm surface convert`` then turns that into the Zarr
 surface mesh that ``grid.surface`` and the Ely layer read.
 """
 
-import functools
-import gzip
 from pathlib import Path
 from typing import Annotated
 
@@ -23,19 +21,14 @@ import shapely.ops
 import typer
 
 from nzcvm import synthetic
-from nzcvm.coordinates import WGS84_EPSG
-from nzcvm.scripts.convert_tomography import CRS_NZTM
+from nzcvm.coordinates import DEFAULT_CRS, WGS84_EPSG, epsg_code
+from nzcvm.layers.coastline import write_coastline
+from nzcvm.scripts._crs import CRSOption
 
 app = typer.Typer(help="Generate a small synthetic dataset for local testing.")
 
 #: Default surface sampling, about 750 m across the domain.
 DEFAULT_SAMPLES = 64
-
-
-@functools.cache
-def _to_nztm() -> pyproj.Transformer:
-    """Only the coastline command needs this, so don't build it at import."""
-    return pyproj.Transformer.from_crs(WGS84_EPSG, CRS_NZTM, always_xy=True)
 
 
 Output = Annotated[Path, typer.Argument(help="Output path.", dir_okay=False)]
@@ -65,11 +58,14 @@ def write_surface(
         handle.create_dataset(key, data=values)
 
 
-def write_wgs84_polygon(path: Path, vertices: np.ndarray) -> shapely.Polygon:
-    """Project *vertices* into NZTM and write them as gzipped WKB.
+def write_wgs84_polygon(
+    path: Path, vertices: np.ndarray, crs: pyproj.CRS | str = DEFAULT_CRS
+) -> shapely.Polygon:
+    """Project *vertices* into *crs* and write them as gzipped EWKB.
 
     The coastline layer measures distances in the projected CRS, so the
-    polygon it reads needs the same projection.
+    polygon it reads needs the same projection, which the file records (see
+    :func:`~nzcvm.layers.coastline.write_coastline`).
 
     Parameters
     ----------
@@ -77,16 +73,20 @@ def write_wgs84_polygon(path: Path, vertices: np.ndarray) -> shapely.Polygon:
         Destination file.
     vertices :
         ``(N, 2)`` array of longitude, latitude vertices.
+    crs :
+        Projected CRS to write the polygon in.
 
     Returns
     -------
     shapely.Polygon
         The projected polygon this wrote.
     """
-    projected = shapely.ops.transform(_to_nztm().transform, shapely.Polygon(vertices))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(path, "wb") as handle:
-        handle.write(shapely.to_wkb(projected))
+    to_crs = pyproj.Transformer.from_crs(WGS84_EPSG, crs, always_xy=True)
+    projected = shapely.set_srid(
+        shapely.ops.transform(to_crs.transform, shapely.Polygon(vertices)),
+        epsg_code(crs),
+    )
+    write_coastline(path, projected)
     return projected
 
 
@@ -116,9 +116,9 @@ def vs30(output: Output, samples: Samples = DEFAULT_SAMPLES) -> None:
 
 
 @app.command()
-def coastline(output: Output) -> None:
-    """Write the synthetic land polygon as gzipped WKB in NZTM."""
-    write_wgs84_polygon(output, synthetic.land())
+def coastline(output: Output, crs: CRSOption = DEFAULT_CRS) -> None:
+    """Write the synthetic land polygon as gzipped EWKB in *crs*."""
+    write_wgs84_polygon(output, synthetic.land(), crs)
 
 
 @app.command()

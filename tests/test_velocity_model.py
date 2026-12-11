@@ -52,6 +52,7 @@ def _grid(
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=np.float32(170.0),
         bottom_left_lat=np.float32(-43.0),
+        crs="EPSG:2193",
     )
 
 

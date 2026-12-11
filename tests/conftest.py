@@ -123,6 +123,7 @@ def make_grid(
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=np.float32(172.0),
         bottom_left_lat=np.float32(-43.5),
+        crs="EPSG:2193",
     )
 
 
@@ -177,13 +178,26 @@ def _invoke(*args: str | Path) -> None:
     assert result.exit_code == 0, result.output
 
 
-@pytest.fixture(scope="session")
-def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelConfig:
-    """``examples/synthetic.toml`` over a freshly built synthetic root."""
-    root = tmp_path_factory.mktemp("synthetic")
+def build_synthetic_root(root: Path, crs: str | None = None) -> Path:
+    """Build the synthetic root in *root*, as ``just synthetic`` does.
+
+    Parameters
+    ----------
+    root :
+        Directory to build it in.
+    crs :
+        Projected CRS to build every file in, passed to each tool's
+        ``--crs``.  Without it, the tools use their default, NZTM2000.
+
+    Returns
+    -------
+    Path
+        ``examples/synthetic.toml`` over the root, with its grid in *crs*.
+    """
     samples = ("--samples", "32")
+    in_crs = () if crs is None else ("--crs", crs)
     _invoke("synthetic", "dem", root / "dem.h5", *samples)
-    _invoke("surface", "convert", root / "dem.h5", root / "dem.zarr")
+    _invoke("surface", "convert", root / "dem.h5", root / "dem.zarr", *in_crs)
     _invoke("synthetic", "vs30", root / "vs30.h5", *samples)
     _invoke(
         "surface",
@@ -193,14 +207,16 @@ def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelC
         "--scalar-key",
         "vs30",
         "--no-flip",
+        *in_crs,
     )
-    _invoke("synthetic", "coastline", root / "coastline.wkb.gz")
+    _invoke("synthetic", "coastline", root / "coastline.wkb.gz", *in_crs)
     _invoke("synthetic", "tomography", root / "tomography.csv")
     _invoke(
         "tomography",
         "convert",
         root / "tomography.csv",
         root / "models" / "tomography.zarr",
+        *in_crs,
     )
     _invoke("synthetic", "profile", root / "profile.fd_modfile")
     for basin in ("gully", "terrace"):
@@ -220,15 +236,25 @@ def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelC
             "1",
             "--model",
             root / "profile.fd_modfile",
+            *in_crs,
         )
 
     text = (REPO / "examples" / "synthetic.toml").read_text()
     text = text.replace('"./synthetic/', f'"{root}/').replace(
         '"synthetic/', f'"{root}/'
     )
+    if crs is not None:
+        text = text.replace("crs = 'EPSG:2193'", f"crs = '{crs}'")
     path = root / "synthetic.toml"
     path.write_text(text)
-    return VelocityModelConfig.read_config(path)
+    return path
+
+
+@pytest.fixture(scope="session")
+def synthetic_config(tmp_path_factory: pytest.TempPathFactory) -> VelocityModelConfig:
+    """``examples/synthetic.toml`` over a freshly built synthetic root."""
+    root = tmp_path_factory.mktemp("synthetic")
+    return VelocityModelConfig.read_config(build_synthetic_root(root))
 
 
 @pytest.fixture(scope="session")

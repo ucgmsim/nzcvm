@@ -24,7 +24,7 @@ import xarray as xr
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.tree import Tree
 
-from nzcvm.models.mesh import DEFAULT_SURFACE_CRS
+from nzcvm.coordinates import DEFAULT_CRS, check_crs
 from nzcvm.nzcvm import (  # ty: ignore[unresolved-import]
     StructuredGrid,
     structured_grid,
@@ -97,13 +97,19 @@ class Surface:
     #: The affine map from :attr:`crs` into the frame, as a 2 x 3 matrix.
     frame: np.ndarray
     #: The projected CRS that :attr:`frame` maps from.
-    crs: pyproj.CRS = field(default_factory=lambda: pyproj.CRS(DEFAULT_SURFACE_CRS))
+    crs: pyproj.CRS
     #: Nodes kept in memory by :meth:`hold`, or ``None``.
     held: HeldNodes | None = field(default=None, repr=False)
 
     @classmethod
     def from_dataset(cls, mesh: xr.Dataset) -> Self:
-        """Build a surface over *mesh* (see :class:`~nzcvm.models.mesh.StructuredMeshSchema`)."""
+        """Build a surface over *mesh* (see :class:`~nzcvm.models.mesh.StructuredMeshSchema`).
+
+        Raises
+        ------
+        ValueError
+            If *mesh* has no ``crs`` attribute.
+        """
         z = mesh.z
         # A plain reversed slice, unlike sortby, keeps lazy reads basic.
         for axis in ("y", "x"):
@@ -111,9 +117,13 @@ class Surface:
                 z = z.isel({axis: slice(None, None, -1)})
         # The frame acts on (X, Y, 1).
         frame = np.asarray(mesh.attrs["frame"], dtype=np.float64).reshape(2, 3)
-        # A store written before surfaces recorded their CRS is in NZTM.
-        crs = pyproj.CRS(mesh.attrs.get("crs", DEFAULT_SURFACE_CRS))
-        return cls(z, frame, crs)
+        if "crs" not in mesh.attrs:
+            raise ValueError(
+                "The surface has no crs attribute, so its projected CRS is "
+                "unknown. Rebuild it with nzcvm surface convert or nzcvm "
+                "convert-tiff, which record the CRS."
+            )
+        return cls(z, frame, pyproj.CRS(mesh.attrs["crs"]))
 
     @classmethod
     def load(cls, path: Path) -> Self:
@@ -128,10 +138,19 @@ class Surface:
         -------
         Surface
             The surface, ready to interpolate.
+
+        Raises
+        ------
+        ValueError
+            If the store has no ``crs`` attribute.
         """
         # cache=False, or one read of the whole array would keep it all.
         dataset = xr.open_dataset(path, engine="zarr", chunks=None, cache=False)
-        return cls.from_dataset(dataset)
+        try:
+            return cls.from_dataset(dataset)
+        except ValueError as e:
+            e.add_note(f"The surface is {path}.")
+            raise
 
     def hold(self, bounds: tuple[float, float, float, float] | None = None) -> Self:
         """This surface with the nodes covering *bounds* held in memory.
@@ -509,7 +528,7 @@ def read_surface_file(
     scalar_key: str = "elevation",
     flip: bool = True,
     bbox: tuple[float, float, float, float] | None = None,
-    crs: pyproj.CRS | str = DEFAULT_SURFACE_CRS,
+    crs: pyproj.CRS | str = DEFAULT_CRS,
 ) -> SurfaceGrid:
     """Read one scalar of an HDF5 surface file onto a grid projected into *crs*.
 
@@ -650,8 +669,9 @@ def read_surface_window(
     surface_path: Path,
     bbox: tuple[float, float, float, float] | None = None,
     spacing: float | None = None,
+    crs: pyproj.CRS | str = DEFAULT_CRS,
 ) -> SurfaceGrid:
-    """Read a surface, as depth (+z down), around *bbox* onto a projected grid.
+    """Read a surface, as depth (+z down), around *bbox* onto a grid in *crs*.
 
     A Zarr store contains a surface already stored as depth. This reads the
     window covering the box, started and stopped on whole blocks so blocks
@@ -671,15 +691,24 @@ def read_surface_window(
         Node spacing, in metres, to average a Zarr surface to. The nearest
         whole number of nodes makes a block. Defaults to the surface's own
         spacing. It has no effect on an HDF5 surface.
+    crs :
+        The projected CRS of the grid. An HDF5 surface's nodes project into
+        it. A Zarr surface isn't reprojected, so it must be in *crs*.
 
     Returns
     -------
     SurfaceGrid
-        The depths at projected nodes.
+        The depths at nodes in *crs*.
+
+    Raises
+    ------
+    ValueError
+        If a Zarr surface isn't in *crs*.
     """
     if surface_path.suffix != ".zarr":
-        return read_surface_file(surface_path, bbox=bbox)
+        return read_surface_file(surface_path, bbox=bbox, crs=crs)
     surface = Surface.load(surface_path)
+    check_crs(surface.crs, crs, str(surface_path))
     node_spacing = _node_spacing(surface.values)
     factor = 1 if spacing is None else max(1, round(spacing / node_spacing))
     z = _window(surface, bbox, factor)

@@ -58,11 +58,12 @@ The extension compiles with the release profile by default. Set
 `nzcvm generate`. Commands with heavy, single-purpose dependencies need an
 optional extra, and say which one when it's missing:
 
-| Extra    | Installs                         | Needed for           |
-|----------|----------------------------------|----------------------|
-| `vis`    | pyvista                          | `nzcvm view`         |
-| `raster` | rioxarray (rasterio, GDAL)       | `nzcvm convert-tiff` |
-| `bench`  | geopandas, joblib, platformdirs  | `nzcvm tree-stats`   |
+| Extra       | Installs                         | Needed for           |
+|-------------|----------------------------------|----------------------|
+| `vis`       | pyvista                          | `nzcvm view`         |
+| `raster`    | rioxarray (rasterio, GDAL)       | `nzcvm convert-tiff` |
+| `coastline` | `region_geo` (geopandas)         | `nzcvm coastline`    |
+| `bench`     | geopandas, joblib, platformdirs  | `nzcvm tree-stats`   |
 
 ```sh
 pip install 'nzcvm[vis]'     # also installs pyvista
@@ -82,21 +83,27 @@ The config selects the grid, the layer chain, and the models to query. The
 output extension selects the writer. The preceding example needs `resources/`
 (DEM, Vs30, coastline) and `models/` to be present.
 
-The built `models/` directory is a release asset. Each
+Both are release assets. Each
 [release](https://github.com/ucgmsim/nzcvm/releases) has
-`models-vX.Y.Z.zip` and `sites-vX.Y.Z.zip` (the site database) as assets, each
-with a `.sha256` checksum file, and its description links `resources.zip`. The
+`models-vX.Y.Z.zip`, `resources-vX.Y.Z.zip` and `sites-vX.Y.Z.zip` (the site
+database) as assets, each with a `.sha256` checksum file. The
 [`vm-data-tip` prerelease](https://github.com/ucgmsim/nzcvm/releases/tag/vm-data-tip)
-holds `models-master.zip` and `sites-master.zip`, rebuilt on every push to
-master. Its files change without notice, so use a versioned release for
-anything you need to reproduce.
+holds `models-master.zip`, `resources-master.zip` and `sites-master.zip`,
+rebuilt on every push to master. Its files change without notice, so use a
+versioned release for anything you need to reproduce.
 
 ```sh
 tag=vX.Y.Z   # a release tag
-gh release download "$tag" --repo ucgmsim/nzcvm --pattern 'models-*'
-sha256sum --check "models-$tag.zip.sha256"
-unzip "models-$tag.zip"
+for kind in models resources; do
+    gh release download "$tag" --repo ucgmsim/nzcvm --pattern "$kind-*"
+    sha256sum --check "$kind-$tag.zip.sha256"
+    unzip "$kind-$tag.zip"
+done
 ```
+
+The coastline in `resources/` is New Zealand's land from
+[`region_geo`](https://github.com/ucgmsim/region_geo), written by
+`just coastline` (`nzcvm coastline main`, which needs the `coastline` extra).
 
 With no data to hand, build the synthetic dataset instead, then run against
 it:
@@ -116,8 +123,9 @@ uv run nzcvm generate examples/synthetic.toml synthetic/model.zarr
 | `nzcvm view`         | Interactive 3D PyVista viewer for model output               |
 | `nzcvm basin`        | Construct a tetrahedral mesh for a basin model                |
 | `nzcvm tomography`   | Convert a CSV-like tomography model to a tetrahedral mesh     |
-| `nzcvm surface`      | Convert an HDF5 surface onto an upright NZTM grid             |
+| `nzcvm surface`      | Convert an HDF5 surface onto an upright projected grid        |
 | `nzcvm convert-tiff` | Convert a GeoTIFF raster to a surface                         |
+| `nzcvm coastline`    | Build a coastline from the land polygons of `region_geo`      |
 | `nzcvm tree-stats`   | Benchmark BVH query performance                               |
 | `nzcvm synthetic`    | Write synthetic DEM, Vs30, basin, and tomography inputs       |
 | `nzcvm plugins`      | List available layers, grids, and formats, and their packages |
@@ -159,6 +167,25 @@ nzcvm basin main outline.geojson dem.zarr dem.zarr pliocene.h5 basement.h5 \
 The layers share one triangulation, fitted to every interface, so each pair
 of neighbouring layers meets exactly. `--pad-top` pads the top layer only.
 
+### Coordinate reference systems
+
+The model doesn't transform data between coordinate systems: the surfaces,
+meshes, and coastline a model reads must all be in the projected CRS of its
+grid (`grid.orientation.crs` or `grid.projection.crs`). Each file records its
+CRS (a surface or mesh in its `crs` attribute, a coastline as the EPSG code
+in its extended WKB, an output grid in its `crs` attribute). If one is in
+another CRS, the layer that reads it stops with an error that gives the file.
+A file that doesn't record its CRS doesn't load: rebuild it with the tools,
+which record it.
+
+`nzcvm surface convert`, `nzcvm basin main`, `nzcvm tomography convert`,
+`nzcvm coastline main` and `nzcvm synthetic coastline` take `--crs`, which
+defaults to EPSG:2193.
+`nzcvm convert-tiff` records the CRS of the raster itself, so the raster
+needs one. In the CRS a
+tomography model registers, its mesh keeps the model's frame. In any other
+CRS, each node is at its latitude and longitude, projected.
+
 ---
 
 ## Configuration
@@ -186,7 +213,7 @@ three volumetric grids fill a rotated box, so they also take an
 
 ```toml
 [grid.orientation]
-crs = 'EPSG:2193'     # target projected CRS
+crs = 'EPSG:2193'     # projected CRS of the grid, and of every data file it reads
 azimuth = 39.0        # clockwise from north, degrees
 origin_lon = 176.00145
 origin_lat = -39.65225
@@ -588,7 +615,7 @@ takes about a minute, most of it meshing the basins, and needs no
 |------------------------|------------------------------------------------------------|
 | `synthetic_dem`        | `dem.h5`, `dem.zarr` (topography for `grid.surface`)       |
 | `synthetic_vs30`       | `vs30.h5`, `vs30.zarr` (Vs30 map for the `ely` layer)      |
-| `synthetic_coastline`  | `coastline.wkb.gz` (land polygon in NZTM)                  |
+| `synthetic_coastline`  | `coastline.wkb.gz` (land polygon in NZTM, as EWKB)         |
 | `synthetic_tomography` | `models/tomography.zarr` (background tomography mesh)      |
 | `synthetic_basins`     | `models/gully.zarr`, `models/terrace.zarr`                 |
 | `clean_synthetic`      | Removes the lot                                            |
@@ -620,7 +647,8 @@ mesh. `ModelTree` combines many meshes into a priority-ordered BVH tree and
 handles alpha-composited queries. `Surface` interpolates the DEM and the Vs30
 map with bilinear interpolation, reading them lazily with xarray. A structured mesh is `z(y, x)`
 on 1-D coordinates in the surface's own frame, with a `frame` attribute for the
-affine map from NZTM into it, so an upright or a rotated raster works. `mesh`
+affine map from its projected CRS (its `crs` attribute) into it, so an upright
+or a rotated raster works. `mesh`
 provides the tetrahedral and structured mesh dataclasses and their I/O.
 
 Each mesh has one field type, its `model_type`, which turns a query point
@@ -829,6 +857,7 @@ def transect_grid(
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=np.float32(174.7762),
         bottom_left_lat=np.float32(-41.2865),
+        crs="EPSG:2193",
     )
 ```
 

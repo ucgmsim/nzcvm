@@ -56,6 +56,7 @@ def _grid(name: str = "boreholes", sites: list[str] | None = None) -> Grid:
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=np.float32(172.0),
         bottom_left_lat=np.float32(-43.5),
+        crs="EPSG:2193",
     )
     if sites is not None:
         grid = grid.assign_coords(site=(Coordinate.I, sites))

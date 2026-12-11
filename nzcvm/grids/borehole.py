@@ -20,7 +20,7 @@ import shapely
 import xarray as xr
 
 from nzcvm.config.grids.borehole import SPATIAL_KEYS, BoreholeGridConfig, Site
-from nzcvm.coordinates import Coordinate
+from nzcvm.coordinates import Coordinate, crs_name
 from nzcvm.grids import helpers
 from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.grid import RESERVED_COORDINATES, Grid
@@ -233,6 +233,7 @@ def build_borehole(config: BoreholeGridConfig) -> dict[str, Grid]:
         grid_azimuth=np.float32(0.0),
         bottom_left_lon=min_lon,
         bottom_left_lat=min_lat,
+        crs=crs_name(config.projection.crs),
     )
     # Site labels index i. The output then reads back per station.
     grid = grid.assign_coords(

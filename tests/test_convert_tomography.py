@@ -28,8 +28,7 @@ from nzcvm.models.model import ModelTree
 from nzcvm.scripts.convert_tomography import (
     CRS_NZTM,
     CRS_WGS,
-    MODEL_COLUMNS,
-    ModelType,
+    MODELS,
     TomographyModel,
     _ep_affine,
     _project_origin,
@@ -321,7 +320,7 @@ def test_ep_affine_origin_depends_on_the_datum() -> None:
 
 def test_ep2020_columns_use_the_nzgd2000_frame() -> None:
     np.testing.assert_allclose(
-        MODEL_COLUMNS[ModelType.EP2020].affine_inverse,
+        MODELS["ep2020"].affine_inverse,
         _ep_affine(CRS.from_epsg(4167)),
     )
 
@@ -359,7 +358,7 @@ def test_convert_command_writes_an_ep2020_mesh(tmp_path: Path) -> None:
     np.testing.assert_allclose(mesh["qs"], 50 * _vs(x, y, z), rtol=1e-6)
     np.testing.assert_allclose(
         np.asarray(mesh.attrs["transform"], dtype=np.float32),
-        MODEL_COLUMNS[ModelType.EP2020].affine_inverse.astype(np.float32).T,
+        MODELS["ep2020"].affine_inverse.astype(np.float32).T,
     )
 
 

@@ -13,7 +13,7 @@ from shapely import Geometry
 
 from nzcvm import registry
 from nzcvm.config.layers.coastline import CoastlineConfig
-from nzcvm.coordinates import Coordinate
+from nzcvm.coordinates import Coordinate, check_crs
 from nzcvm.layers.core import Layer
 from nzcvm.nzcvm import coastline as build_coastline  # ty: ignore[unresolved-import]
 from nzcvm.query import ModelRange
@@ -26,9 +26,56 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _read_compressed_shapely_wkb(path: Path) -> shapely.Geometry:
+def read_coastline(path: Path) -> shapely.Geometry:
+    """Read a coastline from gzipped extended WKB (EWKB).
+
+    Parameters
+    ----------
+    path :
+        The coastline, as :func:`write_coastline` writes it.
+
+    Returns
+    -------
+    shapely.Geometry
+        The land, whose SRID (:func:`shapely.get_srid`) is the EPSG code of
+        its projected CRS.
+
+    Raises
+    ------
+    ValueError
+        If the coastline has no SRID.
+    """
     with gzip.open(path) as handle:
-        return shapely.from_wkb(handle.read())
+        geometry = shapely.from_wkb(handle.read())
+    if not shapely.get_srid(geometry):
+        raise ValueError(
+            f"{path} has no SRID, so its projected CRS is unknown. Write it "
+            "with nzcvm.layers.coastline.write_coastline, which records it."
+        )
+    return geometry
+
+
+def write_coastline(path: Path, geometry: shapely.Geometry) -> None:
+    """Write a coastline as gzipped extended WKB (EWKB), which keeps its SRID.
+
+    Parameters
+    ----------
+    path :
+        Destination file.
+    geometry :
+        The land, with the EPSG code of its projected CRS as its SRID
+        (:func:`shapely.set_srid`).
+
+    Raises
+    ------
+    ValueError
+        If *geometry* has no SRID.
+    """
+    if not shapely.get_srid(geometry):
+        raise ValueError("The coastline has no SRID to record its projected CRS.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wb") as handle:
+        handle.write(shapely.to_wkb(geometry, include_srid=True))
 
 
 def _extract_segments(geometry: shapely.Geometry) -> np.ndarray:
@@ -65,9 +112,9 @@ class CoastlineLayer(Layer[CoastlineConfig], config_cls=CoastlineConfig):
         self, config: CoastlineConfig, geometry: Geometry, next_layer: Layer
     ) -> None:
         super().__init__(config, geometry, next_layer)
-        coastline = shapely.ops.orient(
-            _read_compressed_shapely_wkb(config.coastline), sign=1.0
-        )
+        land = read_coastline(config.coastline)
+        self.crs = f"EPSG:{shapely.get_srid(land)}"
+        coastline = shapely.ops.orient(land, sign=1.0)
         segments = _extract_segments(coastline).astype(np.float32)
         self.coastline = build_coastline(segments)
         logger.debug("Indexed %d coastline segments", len(self.coastline))
@@ -107,6 +154,7 @@ class CoastlineLayer(Layer[CoastlineConfig], config_cls=CoastlineConfig):
     def __call__(
         self, grid: Grid, model_range: ModelRange = ModelRange.ALL
     ) -> Qualities:
+        check_crs(self.crs, grid.attrs["crs"], str(self.config.coastline))
         grid[Coordinate.COASTLINE] = self._distance(
             grid.x.isel({Coordinate.K: 0}), grid.y.isel({Coordinate.K: 0})
         )

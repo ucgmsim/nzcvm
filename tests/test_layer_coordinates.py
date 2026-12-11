@@ -17,7 +17,6 @@ someone covers it.
 
 from __future__ import annotations
 
-import gzip
 import importlib
 import pkgutil
 from dataclasses import fields
@@ -48,12 +47,12 @@ from nzcvm.config.layers.von_karman import VonKarmanConfig
 from nzcvm.config.metadata import ModelMetadata
 from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.grid import Grid
+from nzcvm.layers.coastline import write_coastline
 from nzcvm.layers.core import layer_from_config
 from nzcvm.layers.pipeline import build_pipeline, execute_model_pipeline
 from nzcvm.models.surface import SurfaceGrid
 from nzcvm.scripts.convert_tomography import (
-    MODEL_COLUMNS,
-    ModelType,
+    MODELS,
     data_frame_to_mesh,
 )
 from nzcvm.scripts.surface_cli import resample_upright
@@ -105,15 +104,14 @@ def resources(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     projected = shapely.ops.transform(
         _TO_NZTM.transform, shapely.Polygon(synthetic.land())
     )
-    with gzip.open(coastline, "wb") as handle:
-        handle.write(shapely.to_wkb(projected))
+    write_coastline(coastline, shapely.set_srid(projected, 2193))
 
     models = root / "models"
     models.mkdir()
     mesh = data_frame_to_mesh(
         "tomography",
         synthetic.tomography(n_horizontal=6, n_depth=5),
-        MODEL_COLUMNS[ModelType.EP2020],
+        MODELS["ep2020"],
     )
     mesh.to_zarr(models / "tomography.zarr", mode="w")
 

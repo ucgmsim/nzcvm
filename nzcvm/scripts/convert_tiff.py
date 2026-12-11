@@ -5,7 +5,9 @@ import dask
 import numpy as np
 import typer
 import xarray as xr
+from pyproj import CRS
 
+from nzcvm.coordinates import DEFAULT_CRS
 from nzcvm.models.mesh import (
     DEFAULT_STRUCTURED_ENCODING_SETTINGS,
     SURFACE_CHUNK_SIZE,
@@ -27,7 +29,11 @@ def _valid_span(valid: xr.DataArray) -> slice:
 
 
 def convert_tiff(
-    name: str, tiff_model: xr.DataArray, downsample: int, flip: bool = False
+    name: str,
+    tiff_model: xr.DataArray,
+    downsample: int,
+    flip: bool = False,
+    crs: CRS | str = DEFAULT_CRS,
 ) -> StructuredMesh:
     """Turn a north-up raster into an upright surface.
 
@@ -39,12 +45,14 @@ def convert_tiff(
     name :
         Name of the surface.
     tiff_model :
-        Raster with 1-D ``x`` and ``y`` pixel-centre coordinates in NZTM.
+        Raster with 1-D ``x`` and ``y`` pixel-centre coordinates in *crs*.
     downsample :
         Average whole blocks of this many pixels along each axis, dropping
         a partial block at the far edge.
     flip :
         Negate the values, turning elevation (up) into depth (down).
+    crs :
+        The projected CRS of the raster, which the surface records.
 
     Returns
     -------
@@ -60,7 +68,40 @@ def convert_tiff(
     if downsample > 1:
         clipped = clipped.coarsen(x=downsample, y=downsample, boundary="trim").mean()
     z = clipped.transpose("y", "x").astype(np.float32)
-    return surface_mesh(name, -z.data if flip else z.data, z.x.values, z.y.values)
+    return surface_mesh(
+        name, -z.data if flip else z.data, z.x.values, z.y.values, crs=crs
+    )
+
+
+def raster_crs(raster: xr.Dataset) -> CRS:
+    """The projected CRS of *raster*, as rioxarray reads it.
+
+    Parameters
+    ----------
+    raster :
+        A raster opened with rioxarray.
+
+    Returns
+    -------
+    CRS
+        The raster's CRS.
+
+    Raises
+    ------
+    ValueError
+        If the raster has no CRS, or its CRS isn't projected.
+    """
+    if raster.rio.crs is None:
+        raise ValueError(
+            "The raster has no CRS. Assign it one first, as with gdal_edit.py -a_srs."
+        )
+    crs = CRS(raster.rio.crs)
+    if not crs.is_projected:
+        raise ValueError(
+            f"The raster is in {crs.name}, which isn't projected. Warp it into a "
+            "projected CRS first, as with gdalwarp -t_srs."
+        )
+    return crs
 
 
 @app.command()
@@ -86,7 +127,11 @@ def main(
         tiff_path, engine="rasterio", chunks={"x": chunk, "y": chunk}
     )
     surface = convert_tiff(
-        output_path.stem, dset["band_data"].sel(band=band), downsample, flip
+        output_path.stem,
+        dset["band_data"].sel(band=band),
+        downsample,
+        flip,
+        raster_crs(dset),
     )
     surface = surface.chunk({"y": SURFACE_CHUNK_SIZE, "x": SURFACE_CHUNK_SIZE})
     surface.to_zarr(
