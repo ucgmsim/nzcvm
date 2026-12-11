@@ -91,7 +91,7 @@ def test_check_crs_names_the_file_and_both_crss() -> None:
 
 
 def _write_mesh(path: Path, crs: str | None) -> Path:
-    """A basin mesh in *crs*, or one that records no CRS if None."""
+    """A basin mesh in *crs*, or one without a CRS attribute if None."""
     mesh = _mesh()
     if crs is None:
         del mesh.attrs["crs"]
@@ -437,8 +437,8 @@ def test_tomography_convert_writes_in_the_crs(
         assert mesh.attrs.get("transform") is None
         x, y, z = (mesh[name].values.astype(np.float64) for name in ("x", "y", "z"))
         vp = mesh.vp.values
-    # Each vertex converts back to its node's latitude and longitude, at the
-    # node's depth, and carries the node's Vp.  The vertices are float32:
+    # Each vertex converts back to its node's position and Vp.  The vertices
+    # are float32:
     # about a metre at UTM's northings, or 1e-5 degrees.
     lon, lat = _to_wgs84(UTM).transform(x, y)
     depth = table["Depth(km_BSL)"].to_numpy() * 1000.0
@@ -529,7 +529,7 @@ def test_a_velocity_model_in_utm(utm_toml: Path, synthetic_config) -> None:
     ).qualities["grid"]
 
     # The same grid, placed by latitude and longitude, finds the same model.
-    # The two projections place its nodes a few metres apart, which moves a
+    # UTM and NZTM place its nodes a few metres apart, which moves a
     # few nodes across a basin edge or a coastline.
     vs_utm, vs_nztm = utm.vs.values, nztm.vs.values
     assert (vs_utm > 0).all()

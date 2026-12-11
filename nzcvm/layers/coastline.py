@@ -132,7 +132,7 @@ class CoastlineLayer(Layer[CoastlineConfig], config_cls=CoastlineConfig):
     def check_crs(self, crs: CRS) -> None:
         """Check that the coastline is in the grid's CRS, *crs*.
 
-        A coastline that records no CRS is read as
+        A coastline without a recorded CRS is read as
         :data:`~nzcvm.coordinates.DEFAULT_CRS`, with a warning.
 
         Raises

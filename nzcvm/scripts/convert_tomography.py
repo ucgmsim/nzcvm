@@ -67,7 +67,7 @@ DB2025_CRS_TRANSFORMER = Transformer.from_crs(CRS_UTM60S, CRS_NZTM, always_xy=Tr
 class TomographyModel:
     """How to read one tomography model's table, and where its grid lies.
 
-    The string fields name the table's columns.  The grid is rectilinear in
+    The string fields give the table's column names.  The grid is rectilinear in
     the model's own frame, in kilometres, with ``z`` the depth below sea level.
     """
 
@@ -431,7 +431,7 @@ def convert(
     """Entry point for the ``nzcvm tomography convert`` command.
 
     In the model's own CRS the mesh keeps the model's frame.  In another,
-    each node sits at its own latitude and longitude, projected into it.
+    each node is at its own latitude and longitude, projected into it.
     """
     column_keys = MODELS[model_type]
     read_kwargs = column_keys.read_kwargs

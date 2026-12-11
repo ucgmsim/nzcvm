@@ -202,9 +202,8 @@ class TetrahedralMeshSchema(AsDataset):
 
     transform: Attr[np.ndarray | None] = None
     geometry: Attr[shapely.Geometry | None] = None
-    #: The projected CRS of the points the mesh is queried at, and of
-    #: :attr:`geometry` and :attr:`aabb`: ``transform``, if any, maps from it
-    #: into the vertices' frame. An authority string such as
+    #: The projected CRS of query points, :attr:`geometry` and :attr:`aabb`.
+    #: Any ``transform`` maps from it into the vertices' frame. An authority string such as
     #: ``"EPSG:2193"``, as :func:`~nzcvm.coordinates.crs_name` gives. None for
     #: a mesh written before meshes recorded their CRS, which is read as
     #: :data:`~nzcvm.coordinates.DEFAULT_CRS`.

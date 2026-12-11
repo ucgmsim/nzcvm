@@ -93,7 +93,7 @@ class QueryLayer(Layer[QueryLayerConfig], config_cls=QueryLayerConfig):
     def check_crs(self, crs: CRS) -> None:
         """Check that every model this layer loaded is in the grid's CRS, *crs*.
 
-        A model that records no CRS is read as
+        A model that doesn't record a CRS is read as
         :data:`~nzcvm.coordinates.DEFAULT_CRS`, with a warning.
 
         Raises

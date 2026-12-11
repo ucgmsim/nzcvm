@@ -89,7 +89,7 @@ def crs_name(crs: CRS | str) -> str:
 
 
 def warn_unrecorded_crs(sources: Sequence[str]) -> None:
-    """Warn that *sources* record no CRS and are read as :data:`DEFAULT_CRS`.
+    """Warn that *sources* don't record a CRS, so read as :data:`DEFAULT_CRS`.
 
     Parameters
     ----------

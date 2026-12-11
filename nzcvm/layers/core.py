@@ -45,12 +45,13 @@ class Layer[C: LayerConfig](ABC):
 
         :func:`~nzcvm.layers.pipeline.build_pipeline` calls it once the layer
         is built.  A layer that reads projected data, such as a mesh or a
-        coastline, overrides it.  This one reads nothing, so accepts any CRS.
+        coastline, overrides it.  This one doesn't read data, so it accepts
+        any CRS.
 
         Parameters
         ----------
         crs :
-            The projected CRS of the grids the layer will see.
+            The projected CRS of the grids the layer queries.
 
         Raises
         ------

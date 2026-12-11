@@ -111,7 +111,7 @@ class Surface:
         mesh :
             The surface's dataset.
         source :
-            Where *mesh* came from, for a warning that it records no CRS.
+            Where *mesh* came from, for a warning if it doesn't record a CRS.
             Defaults to its name.
 
         Returns
@@ -127,7 +127,7 @@ class Surface:
                 z = z.isel({axis: slice(None, None, -1)})
         # The frame acts on (X, Y, 1).
         frame = np.asarray(mesh.attrs["frame"], dtype=np.float64).reshape(2, 3)
-        # A store written before surfaces recorded their CRS is in NZTM.
+        # A store without a CRS attribute predates it, so is in NZTM.
         if "crs" not in mesh.attrs:
             warn_unrecorded_crs([source or f"surface {mesh.attrs.get('name')!r}"])
         crs = pyproj.CRS(mesh.attrs.get("crs", DEFAULT_SURFACE_CRS))

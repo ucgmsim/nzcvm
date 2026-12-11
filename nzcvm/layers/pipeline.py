@@ -52,7 +52,7 @@ def build_pipeline(
     Parameters
     ----------
     geometry :
-        Footprint of the grids the pipeline will see, in their CRS.
+        Footprint of the grids the pipeline queries, in their CRS.
     configs :
         The layers, outermost first.
     crs :
