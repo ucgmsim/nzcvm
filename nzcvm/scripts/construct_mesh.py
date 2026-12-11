@@ -1,6 +1,5 @@
 """Construct a tetrahedral volumetric mesh for a basin model from an error-bounded triangulation."""
 
-import gzip
 import itertools
 import sys
 from collections.abc import Sequence
@@ -17,7 +16,15 @@ import shapely
 import shapely.ops
 import typer
 import xarray as xr
+from pyproj import CRS
 
+from nzcvm.coordinates import (
+    DEFAULT_CRS,
+    WGS84_EPSG,
+    check_crs,
+    warn_unrecorded_crs,
+)
+from nzcvm.layers.coastline import read_coastline
 from nzcvm.models.mesh import (
     ModelType,
     TetrahedralMesh,
@@ -34,9 +41,7 @@ from nzcvm.models.surface import (
     surface_range,
 )
 from nzcvm.nzcvm import adaptive_tin  # ty: ignore[unresolved-import]
-
-TRANSFORMER = pyproj.Transformer.from_crs(4326, 2193, always_xy=True)
-INV_TRANSFORMER = pyproj.Transformer.from_crs(2193, 4326, always_xy=True)
+from nzcvm.scripts._crs import CRSOption
 
 PAD_DEPTH = 50.0
 #: Slack (m) on the elevation range in a depth mesh's bounds, for a query
@@ -52,10 +57,25 @@ SMOOTHING_MAX_EDGE = 1000.0
 app = typer.Typer(help="Construct a volumetric tetrahedral mesh for a basin model.")
 
 
-def get_surface_bounds(surface_path: Path) -> shapely.Polygon:
-    """Return the NZTM bounding box of a Zarr or HDF5 surface."""
+def _from_wgs84(crs: CRS | str) -> pyproj.Transformer:
+    """A transformer from WGS84 longitude and latitude into *crs*."""
+    return pyproj.Transformer.from_crs(WGS84_EPSG, crs, always_xy=True)
+
+
+def get_surface_bounds(
+    surface_path: Path, crs: CRS | str = DEFAULT_CRS
+) -> shapely.Polygon:
+    """Return the bounding box, in *crs*, of a Zarr or HDF5 surface.
+
+    Raises
+    ------
+    ValueError
+        If a Zarr surface isn't in *crs*.
+    """
     if surface_path.suffix == ".zarr":
-        x, y = Surface.load(surface_path).corners.T
+        surface = Surface.load(surface_path)
+        check_crs(surface.crs, crs, str(surface_path))
+        x, y = surface.corners.T
         return shapely.box(xmin=x.min(), xmax=x.max(), ymin=y.min(), ymax=y.max())
 
     with h5py.File(surface_path, "r") as f:
@@ -64,20 +84,22 @@ def get_surface_bounds(surface_path: Path) -> shapely.Polygon:
 
     x_lon, y_lat = np.meshgrid(lon, lat)
 
-    x, y = TRANSFORMER.transform(x_lon, y_lat)
+    x, y = _from_wgs84(crs).transform(x_lon, y_lat)
     return shapely.box(xmin=x.min(), xmax=x.max(), ymin=y.min(), ymax=y.max())
 
 
-def preprocess_polygon(poly: shapely.Polygon) -> shapely.Polygon:
-    poly_nztm = shapely.ops.transform(TRANSFORMER.transform, poly)
-    return poly_nztm
+def preprocess_polygon(
+    poly: shapely.Polygon, crs: CRS | str = DEFAULT_CRS
+) -> shapely.Polygon:
+    """Project a longitude/latitude *poly* into *crs*."""
+    return shapely.ops.transform(_from_wgs84(crs).transform, poly)
 
 
 @dataclass
 class Triangulation:
     """A planar triangulation of the basin outline."""
 
-    #: ``(V, 2)`` vertex positions (NZTM).
+    #: ``(V, 2)`` vertex positions, in the basin's projected CRS.
     vertices: np.ndarray
     #: ``(T, 3)`` vertex indices of each triangle.
     triangles: np.ndarray
@@ -138,6 +160,7 @@ def construct_volumetric_mesh(
     layers: list[Layer],
     priority: int,
     topography_range: tuple[float, float],
+    crs: CRS | str = DEFAULT_CRS,
 ) -> TetrahedralMesh:
 
     mesh_vertices = np.concatenate([layer.vertices for layer in layers])
@@ -209,6 +232,7 @@ def construct_volumetric_mesh(
         },
         geometry=geometry,
         field_data={"rho": rho, "vp": vp, "vs": vs, "qp": qp, "qs": qs, "alpha": alpha},
+        crs=crs,
     )
     return mesh
 
@@ -228,7 +252,7 @@ def surface_samples(
     grid : SurfaceGrid
         The surface to sample.
     poly : shapely.Polygon
-        Basin outline (NZTM).
+        Basin outline, in the grid's projected CRS.
     per_cell : int
         Samples per grid cell edge.
 
@@ -283,8 +307,8 @@ def triangulate_polygon(
     Parameters
     ----------
     poly : shapely.Polygon
-        Basin outline (NZTM). The triangulation keeps its vertices and splits
-        its edges where a surface needs it.
+        Basin outline, in the surfaces' projected CRS. The triangulation keeps
+        its vertices and splits its edges where a surface needs it.
     surfaces : list of (SurfaceGrid, float)
         Each surface to fit, with its vertical tolerance in metres.
     max_edge : float, optional
@@ -512,6 +536,7 @@ def profile_mesh(
     pad_top: bool,
     priority: int,
     topography_range: tuple[float, float],
+    crs: CRS | str = DEFAULT_CRS,
 ) -> TetrahedralMesh:
     """Fill the space between two surfaces with one layer of depth-profile tetrahedra.
 
@@ -578,6 +603,7 @@ def profile_mesh(
         | {"alpha": np.ones(len(vertices), dtype=np.float32)},
         depth_profile={"depth": depth.astype(np.float32), "profile_top": tops}
         | {f"profile_{f}": profile[f] for f in fields},
+        crs=crs,
     )
 
 
@@ -645,11 +671,6 @@ def slice_with_model(
     return layers
 
 
-def _read_compressed_shapely_wkb(path: Path) -> shapely.Geometry:
-    with gzip.open(path) as handle:
-        return shapely.from_wkb(handle.read())
-
-
 def retain_connected(
     poly: shapely.Geometry, internal_poly: shapely.Polygon
 ) -> shapely.Polygon:
@@ -682,7 +703,11 @@ def validate(mesh_paths: list[Path]) -> None:
 
 
 def basin_polygon(
-    bounds: Path, simplification: float, smoothing: float, coastline: Path | None
+    bounds: Path,
+    simplification: float,
+    smoothing: float,
+    coastline: Path | None,
+    crs: CRS | str = DEFAULT_CRS,
 ) -> tuple[shapely.Geometry, shapely.Geometry]:
     """The basin's outline, and the region to mesh with any smoothing band.
 
@@ -696,17 +721,29 @@ def basin_polygon(
         Width (m) of the offshore band the basin fades out over.
     coastline :
         Coastline the smoothing band lies offshore of. No band without one.
+    crs :
+        Projected CRS to mesh the basin in.
 
     Returns
     -------
     internal_poly, poly : shapely.Geometry
-        The outline, and the outline with its smoothing band, in NZTM.
+        The outline, and the outline with its smoothing band, in *crs*.
+
+    Raises
+    ------
+    ValueError
+        If the coastline is in another CRS.
     """
     collection = shapely.from_geojson(bounds.read_text())
-    internal_poly = preprocess_polygon(collection.geoms[0]).simplify(simplification)
+    internal_poly = preprocess_polygon(collection.geoms[0], crs).simplify(
+        simplification
+    )
     shapely.prepare(internal_poly)
     if smoothing > 0 and coastline:
-        coastline_poly = _read_compressed_shapely_wkb(coastline)
+        coastline_poly, coastline_crs = read_coastline(coastline)
+        if coastline_crs is None:
+            warn_unrecorded_crs([str(coastline)])
+        check_crs(coastline_crs or DEFAULT_CRS, crs, str(coastline))
         buffer = shapely.buffer(
             shapely.difference(internal_poly, coastline_poly), smoothing
         )
@@ -726,27 +763,33 @@ def max_edge_for(smoothing: float, coastline: Path | None) -> float | None:
     return SMOOTHING_MAX_EDGE if smoothing > 0 and coastline else None
 
 
-def polygon_bbox(poly: shapely.Geometry) -> tuple[float, float, float, float]:
-    """``(min_lat, max_lat, min_lon, max_lon)`` covering NZTM *poly*."""
-    min_lon, min_lat, max_lon, max_lat = INV_TRANSFORMER.transform_bounds(
+def polygon_bbox(
+    poly: shapely.Geometry, crs: CRS | str = DEFAULT_CRS
+) -> tuple[float, float, float, float]:
+    """``(min_lat, max_lat, min_lon, max_lon)`` covering *poly*, in *crs*."""
+    to_wgs84 = pyproj.Transformer.from_crs(crs, WGS84_EPSG, always_xy=True)
+    min_lon, min_lat, max_lon, max_lat = to_wgs84.transform_bounds(
         *shapely.bounds(poly), densify_pts=21
     )
     return (min_lat, max_lat, min_lon, max_lon)
 
 
-def surface_bbox(surfaces: Sequence[Path]) -> tuple[float, float, float, float]:
+def surface_bbox(
+    surfaces: Sequence[Path], crs: CRS | str = DEFAULT_CRS
+) -> tuple[float, float, float, float]:
     """``(min_lat, max_lat, min_lon, max_lon)`` covering where all *surfaces* overlap.
 
-    The box takes in a 10 km margin past the overlap.
+    The box takes in a 10 km margin past the overlap, measured in *crs*.
     """
-    overlap = shapely.intersection_all([get_surface_bounds(s) for s in surfaces])
-    return polygon_bbox(shapely.buffer(overlap, 10000.0))
+    overlap = shapely.intersection_all([get_surface_bounds(s, crs) for s in surfaces])
+    return polygon_bbox(shapely.buffer(overlap, 10000.0), crs)
 
 
 def basin_depth_surfaces(
     topography: Path,
     surfaces: Sequence[Path],
     bbox: tuple[float, float, float, float],
+    crs: CRS | str = DEFAULT_CRS,
 ) -> list[SurfaceGrid | None]:
     """Each of *surfaces* as depth below *topography*, at its own nodes.
 
@@ -762,24 +805,31 @@ def basin_depth_surfaces(
         Surfaces from the top of the basin down to its basement.
     bbox :
         ``(min_lat, max_lat, min_lon, max_lon)`` to read.
+    crs :
+        Projected CRS to read the surfaces in.
 
     Returns
     -------
     list of SurfaceGrid or None
         Each surface's depth, or None for a surface that's the
         topography: depth 0.
+
+    Raises
+    ------
+    ValueError
+        If a Zarr surface isn't in *crs*.
     """
-    basement = read_surface_window(surfaces[-1], bbox)
+    basement = read_surface_window(surfaces[-1], bbox, crs=crs)
     spacing = median_spacing(basement)
     print(f"Meshing surfaces at the basement's spacing of {spacing:.0f} m")
-    topo_grid = read_surface_window(topography, bbox, spacing)
+    topo_grid = read_surface_window(topography, bbox, spacing, crs)
     return [
         None
         if surface == topography
         else depth_below(
             basement
             if surface == surfaces[-1]
-            else read_surface_window(surface, bbox, spacing),
+            else read_surface_window(surface, bbox, spacing, crs),
             topo_grid,
         )
         for surface in surfaces
@@ -862,6 +912,8 @@ class Basin:
     #: ``(min, max)`` depth (negated elevation) of the topography under the
     #: basin.
     topography_range: tuple[float, float]
+    #: The projected CRS of the outline and triangulation.
+    crs: CRS | str = DEFAULT_CRS
 
 
 @dataclass
@@ -912,7 +964,12 @@ def mesh_layer(
             pad_top=layer.pad_top,
         )
         return construct_volumetric_mesh(
-            name, basin.outline.region, slices, layer.priority, basin.topography_range
+            name,
+            basin.outline.region,
+            slices,
+            layer.priority,
+            basin.topography_range,
+            basin.crs,
         )
     print(f"Filling {name} with depth-profile tetrahedra")
     return profile_mesh(
@@ -926,6 +983,7 @@ def mesh_layer(
         pad_top=layer.pad_top,
         priority=layer.priority,
         topography_range=basin.topography_range,
+        crs=basin.crs,
     )
 
 
@@ -1096,6 +1154,7 @@ def main(
             "vertex qualities are rewritten afterwards (see banks.py)."
         ),
     ] = False,
+    crs: CRSOption = DEFAULT_CRS,
 ) -> None:
     """Mesh a basin's layers, which stack between *surfaces*.
 
@@ -1129,9 +1188,9 @@ def main(
         ) from e
     models = [read_model(spec, bottoms) for spec in model]
 
-    inner, region = basin_polygon(bounds, simplification, smoothing, coastline)
+    inner, region = basin_polygon(bounds, simplification, smoothing, coastline, crs)
     depths = basin_depth_surfaces(
-        reference_topography, surfaces, surface_bbox(surfaces)
+        reference_topography, surfaces, surface_bbox(surfaces, crs), crs
     )
     if depths[-1] is None:
         raise typer.BadParameter("The bottom surface can't be the topography.")
@@ -1155,7 +1214,8 @@ def main(
         triangulation,
         # The full-resolution query topography under the basin bounds the
         # elevation its meshes can occupy, which the model tree prunes on.
-        surface_range(topography, polygon_bbox(region)),
+        surface_range(topography, polygon_bbox(region, crs), crs),
+        crs,
     )
     options = MeshOptions(culling_volume, layered)
 
