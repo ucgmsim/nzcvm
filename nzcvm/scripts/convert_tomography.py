@@ -1,5 +1,6 @@
 """Convert a CSV tomography model to a zarr tetrahedral mesh."""
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -172,6 +173,33 @@ def tet_connectivity(ni: int, nj: int, nk: int) -> np.ndarray:
     return connectivity.reshape(-1, 4)
 
 
+def _warn_outside_area_of_use(
+    name: str, world: np.ndarray, model_crs: CRS, mesh_crs: CRS
+) -> None:
+    """Warn if some of *world* (in *model_crs*) is outside *mesh_crs*'s area of use.
+
+    The conversion still runs, but a projection is distorted, or plain wrong,
+    away from the area it is defined for.
+    """
+    area = mesh_crs.area_of_use
+    if area is None:
+        return
+    lon, lat = Transformer.from_crs(model_crs, CRS_WGS, always_xy=True).transform(
+        world[:, 0], world[:, 1]
+    )
+    # Measured east from the area's western edge, so an area that crosses the
+    # antimeridian doesn't need a special case.
+    width = (area.east - area.west) % 360.0 or 360.0
+    east = (lon - area.west) % 360.0
+    if np.any(east > width) or np.any(lat < area.south) or np.any(lat > area.north):
+        warnings.warn(
+            f"{name} extends outside the area of use of {mesh_crs.to_string()} "
+            f"({area.west}, {area.south}, {area.east}, {area.north}), so its "
+            "converted nodes may be distorted there.",
+            stacklevel=3,
+        )
+
+
 def data_frame_to_mesh(
     name: str,
     df: pd.DataFrame,
@@ -181,9 +209,10 @@ def data_frame_to_mesh(
     """Tetrahedralise a tomography table.
 
     In the model's own CRS, the vertices stay in its frame and the mesh's
-    ``transform`` maps query points into it.  In any other CRS, each vertex
-    sits where the table's latitude and longitude project, at the depth the
-    frame gives it, and the mesh has no ``transform``.
+    ``transform`` maps query points into it.  In any other CRS, each vertex is
+    converted from the model's CRS into *crs*, at the depth the frame gives
+    it, and the mesh has no ``transform``.  A model that extends outside the
+    area of use of *crs* still converts, with a :class:`UserWarning`.
 
     Parameters
     ----------
@@ -205,7 +234,8 @@ def data_frame_to_mesh(
     Raises
     ------
     ValueError
-        If the table isn't a rectilinear grid in the model's frame.
+        If the table isn't a rectilinear grid in the model's frame, or a node
+        doesn't convert into *crs*.
     """
     rho = (df[tomography_model.rho] * 1000).to_numpy()
     vp = (df[tomography_model.vp] * 1000).to_numpy()
@@ -284,15 +314,17 @@ def data_frame_to_mesh(
     if mesh_crs == tomography_model.crs:
         field_data["transform"] = tomography_model.affine_inverse.astype(np.float32).T
     else:
-        # The frame is affine in the model's CRS only, so place each vertex
-        # at its own latitude and longitude instead.
-        lon, lat = (
-            df[column].to_numpy()[sorter][morton_sorter]
-            for column in (tomography_model.longitude, tomography_model.latitude)
-        )
-        x, y = Transformer.from_crs(CRS_WGS, mesh_crs, always_xy=True).transform(
-            lon, lat
-        )
+        # The frame is affine in the model's CRS only, so convert each vertex
+        # into the mesh's CRS and drop the frame.
+        _warn_outside_area_of_use(name, world, tomography_model.crs, mesh_crs)
+        x, y = Transformer.from_crs(
+            tomography_model.crs, mesh_crs, always_xy=True
+        ).transform(world[:, 0], world[:, 1])
+        if not (np.isfinite(x).all() and np.isfinite(y).all()):
+            raise ValueError(
+                f"Some of {name}'s nodes don't convert from "
+                f"{tomography_model.crs.to_string()} into {mesh_crs.to_string()}."
+            )
         world = np.c_[x, y, world[:, 2]]
         points = world
     aabb = [*world[:, :3].min(axis=0), *world[:, :3].max(axis=0)]
@@ -431,7 +463,7 @@ def convert(
     """Entry point for the ``nzcvm tomography convert`` command.
 
     In the model's own CRS the mesh keeps the model's frame.  In another,
-    each node is at its own latitude and longitude, projected into it.
+    each node is converted into it from the model's CRS.
     """
     column_keys = MODELS[model_type]
     read_kwargs = column_keys.read_kwargs

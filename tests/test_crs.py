@@ -481,6 +481,40 @@ def test_tomography_convert_writes_in_the_crs(
     np.testing.assert_allclose(utm.vp, nztm_quality.vp, rtol=1e-3)
 
 
+def test_tomography_converts_the_frame_not_the_latlon_columns(
+    tomography_csv: Path,
+) -> None:
+    """The vertices come from the model's frame: the table's latitude and
+    longitude columns don't move them."""
+    table = _read_table(tomography_csv)
+    model = convert_tomography.MODELS["ep2020"]
+    mesh = convert_tomography.data_frame_to_mesh("t", table, model, UTM)
+    moved = table.assign(Latitude=0.0, Longitude=0.0)
+    again = convert_tomography.data_frame_to_mesh("t", moved, model, UTM)
+    for axis in ("x", "y", "z"):
+        np.testing.assert_array_equal(mesh[axis].values, again[axis].values)
+
+
+def test_tomography_outside_the_crs_area_of_use_warns_and_converts(
+    tomography_csv: Path,
+) -> None:
+    """The synthetic model is in UTM zone 59S's area, not 60S's."""
+    table = _read_table(tomography_csv)
+    model = convert_tomography.MODELS["ep2020"]
+    with pytest.warns(UserWarning, match="outside the area of use of EPSG:32760"):
+        mesh = convert_tomography.data_frame_to_mesh("t", table, model, "EPSG:32760")
+    assert mesh.attrs["crs"] == "EPSG:32760"
+    lon, lat = _to_wgs84("EPSG:32760").transform(
+        mesh.x.values.astype(np.float64), mesh.y.values.astype(np.float64)
+    )
+    reference = convert_tomography.data_frame_to_mesh("t", table, model, UTM)
+    ref_lon, ref_lat = _to_wgs84(UTM).transform(
+        reference.x.values.astype(np.float64), reference.y.values.astype(np.float64)
+    )
+    np.testing.assert_allclose(lon, ref_lon, atol=2e-5)
+    np.testing.assert_allclose(lat, ref_lat, atol=2e-5)
+
+
 def test_tomography_models_are_registered(
     tomography_csv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
