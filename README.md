@@ -105,9 +105,17 @@ The coastline in `resources/` is New Zealand's land from
 [`region_geo`](https://github.com/ucgmsim/region_geo), written by
 `just coastline` (`nzcvm coastline main`, which needs the `coastline` extra).
 `just dem` builds the DEM from the Copernicus GLO-30 tiles (it needs the AWS
-CLI and GDAL), and `just vs30` downloads the Vs30 surface from the
-`vm-data-inputs` release and checks its SHA-256. `just resources` runs all
-three and zips the result.
+CLI and GDAL), and `just vs30` fetches the Vs30 surface and checks its
+SHA-256. `just resources` runs all three and zips the result.
+
+The Vs30 surface can't be rebuilt from public data. It's `vs30.zarr.zip`
+in the QuakeCoRE Dropbox folder `QuakeCoRE/Public/VM Data`, beside the older
+model releases, with a `vs30.zarr.zip.sha256` checksum file. `just vs30`
+copies it with [`rclone`](https://rclone.org) from
+`dropbox:/QuakeCoRE/Public/VM Data`. Set `DROPBOX_DIR` to use another remote
+name. Without `rclone`, ask a QuakeCoRE member for the file, put it in
+`resources/`, and run `just vs30`, which checks the SHA-256 and unzips it.
+Each release's `resources-vX.Y.Z.zip` also contains the Vs30.
 
 With no data to hand, build the synthetic dataset instead, then run against
 it:

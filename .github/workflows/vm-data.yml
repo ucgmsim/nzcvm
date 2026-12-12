@@ -25,18 +25,20 @@ run-name: >-
 # The resources are the Vs30, the DEM and the coastline, built here by
 # `just resources`: the DEM from the Copernicus GLO-30 tiles on AWS
 # (`just dem`), the coastline from region_geo (`just coastline`), and the
-# Vs30, which can't be rebuilt from public data, downloaded from the
-# `vm-data-inputs` release and checked against the SHA-256 in the Justfile
-# (`just vs30`).
+# Vs30 (`just vs30`).
 #
-# The station list still comes from a public Dropbox folder, where it is
-# uploaded by hand:
+# Two inputs come from a public Dropbox folder, where they are uploaded by
+# hand:
 #
+#   vs30.zarr.zip         Vs30 surface. Fixed, since it can't be rebuilt
+#                         from public data. `just vs30` checks it against
+#                         the SHA-256 in the Justfile.
 #   stations.csv          Station list. The site database covers its
 #                         observational stations.
 #
 # Needs a RCLONE_CONFIG secret holding an rclone config with a `dropbox`
-# remote that can read from the folder below. Nothing is written to Dropbox.
+# remote that can read from the folder below, `DROPBOX_DIR`, which
+# `just vs30` reads too. Nothing is written to Dropbox.
 
 on:
   push:
@@ -81,10 +83,9 @@ jobs:
     # The rolling prerelease is created by this workflow. Events caused by
     # the workflow's own GITHUB_TOKEN don't start other workflows, so this
     # would not loop, but a token swapped for a PAT someday would.
-    # The data releases (`vm-data-tip`, `vm-data-inputs`) are skipped too.
     if: >-
       github.event_name != 'release'
-      || !startsWith(github.event.release.tag_name, 'vm-data-')
+      || github.event.release.tag_name != 'vm-data-tip'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -146,9 +147,6 @@ jobs:
       - name: Build the resources
         # Also zips resources/ into resources.zip. The DEM tiles and the
         # warped raster take several GB and nothing later reads them.
-        env:
-          # `just vs30` downloads the Vs30 from the vm-data-inputs release.
-          GH_TOKEN: ${{ github.token }}
         run: |
           just resources
           rm -rf /var/tmp/copernicus
