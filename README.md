@@ -104,6 +104,10 @@ done
 The coastline in `resources/` is New Zealand's land from
 [`region_geo`](https://github.com/ucgmsim/region_geo), written by
 `just coastline` (`nzcvm coastline main`, which needs the `coastline` extra).
+`just dem` builds the DEM from the Copernicus GLO-30 tiles (it needs the AWS
+CLI and GDAL), and `just vs30` downloads the Vs30 surface from the
+`vm-data-inputs` release and checks its SHA-256. `just resources` runs all
+three and zips the result.
 
 With no data to hand, build the synthetic dataset instead, then run against
 it:

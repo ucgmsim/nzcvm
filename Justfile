@@ -7,7 +7,7 @@ smoothing := "10000.0"
 construct := "uv run nzcvm basin main"
 coastline := "resources/coastline.wkb.gz"
 # Topography the models are queried against: the Copernicus DEM on an
-# upright NZTM grid, built by `just copernicus_dem dem`.
+# upright NZTM grid, built by `just dem`.
 dem := "resources/dem.zarr"
 # Topographies the basin surfaces were modelled against. Each basin's depths
 # are measured from its own, then follow the Copernicus DEM.
@@ -229,11 +229,27 @@ sites *args:
     uv run scripts/site_database.py examples/site_database.toml examples/whole_country.toml sites {{ args }}
     zip -r sites.zip sites
 
+# The Vs30 surface on a 300 m NZTM grid. It can't be rebuilt from public data,
+# so it is a fixed asset of the vm-data-inputs release, checked against its
+# SHA-256. Needs the GitHub CLI, signed in while the release is a draft.
+vs30_release := "vm-data-inputs"
+vs30_asset := "vs30.zarr.zip"
+vs30_sha256 := "93734403716fc140a423bfd03148243fb7798b8614db9c945eb413b2af41bf13"
+
 vs30:
+    @test -d resources/vs30.zarr || ( \
+        mkdir -p resources && cd resources && \
+        gh release download {{ vs30_release }} --repo ucgmsim/nzcvm --pattern {{ vs30_asset }} --clobber && \
+        echo "{{ vs30_sha256 }}  {{ vs30_asset }}" | sha256sum --check --quiet && \
+        unzip -q {{ vs30_asset }} && rm {{ vs30_asset }} )
+
+# The same surface from the original Vs30 GeoTIFF, for whoever has it.
+vs30_from_tiff:
     @test -d resources/vs30.zarr || {{ surface }} ${VS30_TIFF} 1 resources/vs30.zarr --downsample 3
 
 # Copernicus GLO-30 tiles over New Zealand's main islands, mosaicked and warped
-# onto an upright 30 m NZTM raster. Needs the AWS CLI and GDAL.
+# onto an upright 30 m NZTM raster. Needs the AWS CLI and GDAL. `just dem`
+# runs it if the raster is missing.
 dem_tiles := "/var/tmp/copernicus"
 
 copernicus_dem:
@@ -251,7 +267,9 @@ copernicus_dem:
 
 # The topography, stored as depth (+z down) like every other surface.
 dem:
-    @test -d {{ dem }} || {{ surface }} {{ dem_tiles }}/nz_dem_30m.tif 1 {{ dem }} --flip
+    @test -d {{ dem }} || ( \
+        ( test -f {{ dem_tiles }}/nz_dem_30m.tif || {{ just_executable() }} copernicus_dem ) && \
+        {{ surface }} {{ dem_tiles }}/nz_dem_30m.tif 1 {{ dem }} --flip )
 
 # New Zealand's land from region_geo (the LINZ 1:50k coastline), in NZTM. The
 # box keeps the main islands and the islands near them, and leaves out the
