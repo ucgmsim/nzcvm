@@ -278,7 +278,7 @@ def test_a_grid_records_its_crs(tmp_path: Path) -> None:
 def test_a_grid_without_a_crs_is_refused() -> None:
     grid = make_grid()
     del grid.attrs["crs"]
-    with pytest.raises(ValueError, match="no crs attribute"):
+    with pytest.raises(ValueError, match="require a crs attribute"):
         GridSchema.from_dataset(grid)
 
 

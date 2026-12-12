@@ -48,10 +48,7 @@ def read_coastline(path: Path) -> shapely.Geometry:
     with gzip.open(path) as handle:
         geometry = shapely.from_wkb(handle.read())
     if not shapely.get_srid(geometry):
-        raise ValueError(
-            f"{path} has no SRID, so its projected CRS is unknown. Write it "
-            "with nzcvm.layers.coastline.write_coastline, which records it."
-        )
+        raise ValueError(f"{path} has no SRID, so its projected CRS is unknown.")
     return geometry
 
 

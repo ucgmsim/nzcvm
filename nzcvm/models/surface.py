@@ -118,11 +118,7 @@ class Surface:
         # The frame acts on (X, Y, 1).
         frame = np.asarray(mesh.attrs["frame"], dtype=np.float64).reshape(2, 3)
         if "crs" not in mesh.attrs:
-            raise ValueError(
-                "The surface has no crs attribute, so its projected CRS is "
-                "unknown. Rebuild it with nzcvm surface convert or nzcvm "
-                "convert-tiff, which record the CRS."
-            )
+            raise ValueError("The surface has no crs attribute.")
         return cls(z, frame, pyproj.CRS(mesh.attrs["crs"]))
 
     @classmethod

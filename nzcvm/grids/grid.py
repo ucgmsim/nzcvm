@@ -63,10 +63,7 @@ class GridSchema(AsDataset):
             If *dataset* has no ``crs`` attribute.
         """
         if "crs" not in dataset.attrs:
-            raise ValueError(
-                "The grid has no crs attribute, so its projected CRS is unknown. "
-                "Generate the velocity model again to record it."
-            )
+            raise ValueError("Grids require a crs attribute.")
         dset = cls.new(
             **dataset.data_vars,  # ty: ignore[invalid-argument-type]
             nominal_depth=dataset[Coordinate.NOMINAL_DEPTH],
