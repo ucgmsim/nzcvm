@@ -156,7 +156,7 @@ def vs30_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     surface = xr.Dataset(
         {"z": (("y", "x"), np.full((3, 3), VS30, dtype=np.float32))},
         coords={"x": nodes, "y": nodes},
-        attrs={"frame": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]},
+        attrs={"frame": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "crs": "EPSG:2193"},
     )
     path = tmp_path_factory.mktemp("vs30") / "vs30.zarr"
     surface.to_zarr(path, mode="w")

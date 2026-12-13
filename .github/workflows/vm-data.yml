@@ -8,27 +8,37 @@ run-name: >-
 # them, builds the site database from them, and publishes both as GitHub
 # release assets, which anyone can download without credentials:
 #
-#   models-vX.Y.Z.zip     Built once per release, attached to that release
-#   sites-vX.Y.Z.zip      and linked from its description with their SHA-256.
-#   models-master.zip     Rebuilt on every push to master, and replaced on
-#   sites-master.zip      the one rolling `vm-data-tip` prerelease.
-#   models-<branch>.zip   Built when the workflow is dispatched on another
-#   sites-<branch>.zip    branch, and replaced on the same prerelease.
+#   models-vX.Y.Z.zip      Built once per release, attached to that
+#   sites-vX.Y.Z.zip       release and linked from its description with
+#   resources-vX.Y.Z.zip   their SHA-256.
+#   models-master.zip      Rebuilt on every push to master, and replaced on
+#   sites-master.zip       the one rolling `vm-data-tip` prerelease.
+#   resources-master.zip
+#   models-<branch>.zip    Built when the workflow is dispatched on another
+#   sites-<branch>.zip     branch, and replaced on the same prerelease.
+#   resources-<branch>.zip
 #
 # Each zip has a `.sha256` sidecar. The prerelease holds the newest build of
 # each branch and nothing older. Its files don't expire, and a branch's files
 # are named for it, so it can't overwrite master's or a release's.
 #
-# The inputs still come from a public Dropbox folder, where they are uploaded
-# by hand:
+# The resources are the Vs30, the DEM and the coastline, built here by
+# `just resources`: the DEM from the Copernicus GLO-30 tiles on AWS
+# (`just dem`), the coastline from region_geo (`just coastline`), and the
+# Vs30 (`just vs30`).
 #
-#   resources.zip         Vs30, DEM and coastline. Fixed.
+# Two inputs come from a public Dropbox folder, where they are uploaded by
+# hand:
+#
+#   vs30.zarr.zip         Vs30 surface. Fixed, since it can't be rebuilt
+#                         from public data. `just vs30` checks it against
+#                         the SHA-256 in the Justfile.
 #   stations.csv          Station list. The site database covers its
 #                         observational stations.
 #
 # Needs a RCLONE_CONFIG secret holding an rclone config with a `dropbox`
-# remote that can read from and share from the folder below. Nothing is
-# written to Dropbox.
+# remote that can read from the folder below, `DROPBOX_DIR`, which
+# `just vs30` reads too. Nothing is written to Dropbox.
 
 on:
   push:
@@ -118,17 +128,29 @@ jobs:
           # (`base64 -w0 rclone.conf`), with a `dropbox` remote.
           rclone_config: ${{ secrets.RCLONE_CONFIG }}
 
-      - name: Download resources and stations
+      - name: Download stations
+        run: rclone copy "$DROPBOX_DIR/stations.csv" .
+
+      - name: Set up GDAL
+        # copernicus_dem mosaics and warps the DEM tiles with it. The AWS CLI
+        # it downloads them with comes with the runner.
         run: |
-          rclone copy "$DROPBOX_DIR/resources.zip" .
-          rclone copy "$DROPBOX_DIR/stations.csv" .
-          unzip -q resources.zip
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends gdal-bin
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
 
       - name: Set up just
         uses: extractions/setup-just@v2
+
+      - name: Build the resources
+        # Also zips resources/ into resources.zip. The DEM tiles and the
+        # warped raster take several GB and nothing later reads them.
+        run: |
+          just resources
+          rm -rf /var/tmp/copernicus
+          df -h .
 
       - name: Build and test models
         # Also zips models/ into models.zip.
@@ -168,7 +190,7 @@ jobs:
           row() { printf '| [%s](%s) | %s | `%s` |\n' "$@"; }
           rows=()
           mkdir -p publish
-          for kind in models sites; do
+          for kind in models sites resources; do
             name="$kind-$suffix.zip"
             sha=$(sha256sum "$kind.zip" | cut -d' ' -f1)
             mv "$kind.zip" "publish/$name"
@@ -179,10 +201,6 @@ jobs:
             link="$base/$release_tag/$name"
             rows+=("$(row "$name" "$link" "${!about}" "$sha")")
           done
-          # resources.zip is an input, so its link is still Dropbox's.
-          link=$(rclone link "$DROPBOX_DIR/resources.zip")
-          sha=$(sha256sum resources.zip | cut -d' ' -f1)
-          rows+=("$(row resources.zip "$link" "$RESOURCES_ABOUT" "$sha")")
           {
             echo "<!-- vm-data -->"
             echo "## Model data"
@@ -224,8 +242,9 @@ jobs:
           # Its description describes master's build, so only a master build
           # rewrites it, and rewrites it whole.
           {
-            echo "Automated, mutable builds. \`models-master.zip\` and"
-            echo "\`sites-master.zip\` are replaced on every push to master,"
+            echo "Automated, mutable builds. \`models-master.zip\`,"
+            echo "\`sites-master.zip\` and \`resources-master.zip\` are"
+            echo "replaced on every push to master,"
             echo "and a branch's files whenever the workflow is dispatched on"
             echo "it, so files here change without notice. Use a versioned"
             echo "release for anything that needs to be reproduced or cited."
@@ -233,7 +252,9 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/master ]; then
             {
               echo
-              echo "Master's files were built from [nzcvm@${GITHUB_SHA:0:7}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA)."
+              commit="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+              printf "Master's files were built from [nzcvm@%s](%s).\n" \
+                "${GITHUB_SHA:0:7}" "$commit"
               echo
               cat downloads.md
             } >> body.md

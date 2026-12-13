@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyproj
 import pytest
 import shapely
 import typer
@@ -376,7 +377,9 @@ def _stack_inputs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         basement = f["elevation"][:]
     dem = construct_mesh.read_surface_window(dem_path)
     lon_grid, lat_grid = np.meshgrid(longitude, latitude)
-    x, y = construct_mesh.TRANSFORMER.transform(lon_grid, lat_grid)
+    x, y = pyproj.Transformer.from_crs(4326, 2193, always_xy=True).transform(
+        lon_grid, lat_grid
+    )
     ground = -dem(x.ravel(), y.ravel(), clamp=True)[0].reshape(x.shape)
     middle_path = tmp_path / "middle.h5"
     with h5py.File(middle_path, "w") as f:

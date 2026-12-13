@@ -1,11 +1,13 @@
-"""Convert an HDF5 surface file into an upright surface on an NZTM grid."""
+"""Convert an HDF5 surface file into an upright surface on a projected grid."""
 
 from pathlib import Path
 from typing import Annotated
 
 import numpy as np
 import typer
+from pyproj import CRS
 
+from nzcvm.coordinates import DEFAULT_CRS
 from nzcvm.models.mesh import (
     DEFAULT_STRUCTURED_ENCODING_SETTINGS,
     SURFACE_CHUNK_SIZE,
@@ -13,18 +15,22 @@ from nzcvm.models.mesh import (
     surface_mesh,
 )
 from nzcvm.models.surface import SurfaceGrid, median_spacing, read_surface_file
+from nzcvm.scripts._crs import CRSOption
 
 app = typer.Typer(
-    help="Convert an HDF5 surface into an upright surface on an NZTM grid."
+    help="Convert an HDF5 surface into an upright surface on a projected grid."
 )
 
 
 def resample_upright(
-    name: str, grid: SurfaceGrid, spacing: float | None = None
+    name: str,
+    grid: SurfaceGrid,
+    spacing: float | None = None,
+    crs: CRS | str = DEFAULT_CRS,
 ) -> StructuredMesh:
-    """Sample *grid* on an upright NZTM grid covering its footprint.
+    """Sample *grid* on an upright grid in *crs* covering its footprint.
 
-    Projecting a latitude/longitude grid into NZTM curves it, so it can't
+    Projecting a latitude/longitude grid curves it, so it can't
     sit on a regular grid as it stands. This lays an axis-aligned grid over the
     grid's bounding box and interpolates the grid bilinearly at each node.
     Nodes outside it take the nearest edge value.
@@ -34,15 +40,17 @@ def resample_upright(
     name :
         Name of the surface.
     grid :
-        Values on the projected source grid.
+        Values on the source grid, projected into *crs*.
     spacing :
         Node spacing in metres. Defaults to the median spacing of the
         source nodes.
+    crs :
+        The projected CRS of *grid*, which the surface records.
 
     Returns
     -------
     StructuredMesh
-        The resampled surface, indexed ``(y, x)`` by NZTM coordinates.
+        The resampled surface, indexed ``(y, x)`` by coordinates in *crs*.
     """
     x = np.asarray(grid.x, dtype=np.float64)
     y = np.asarray(grid.y, dtype=np.float64)
@@ -60,7 +68,11 @@ def resample_upright(
     # the source grid would extrapolate them, rather than NaN.
     values, _ = grid(grid_x.ravel(), grid_y.ravel(), clamp=True)
     return surface_mesh(
-        name, values.reshape(grid_x.shape).astype(np.float32), node_x, node_y
+        name,
+        values.reshape(grid_x.shape).astype(np.float32),
+        node_x,
+        node_y,
+        crs=crs,
     )
 
 
@@ -93,10 +105,11 @@ def convert(
             callback=_positive_spacing,
         ),
     ] = None,
+    crs: CRSOption = DEFAULT_CRS,
 ) -> None:
     """Entry point for the conversion."""
-    grid = read_surface_file(surface, scalar_key, flip)
-    surface_mesh = resample_upright(surface.stem, grid, spacing).chunk(
+    grid = read_surface_file(surface, scalar_key, flip, crs=crs)
+    surface_mesh = resample_upright(surface.stem, grid, spacing, crs).chunk(
         {"y": SURFACE_CHUNK_SIZE, "x": SURFACE_CHUNK_SIZE}
     )
     surface_mesh.to_zarr(

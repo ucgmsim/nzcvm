@@ -14,7 +14,6 @@ absolute tolerance.
 
 from __future__ import annotations
 
-import gzip
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +25,11 @@ import xarray as xr
 from nzcvm import synthetic
 from nzcvm.config.layers.coastline import CoastlineConfig
 from nzcvm.coordinates import Coordinate
-from nzcvm.layers.coastline import CoastlineLayer, _extract_segments
+from nzcvm.layers.coastline import (
+    CoastlineLayer,
+    _extract_segments,
+    write_coastline,
+)
 from nzcvm.nzcvm import coastline as build_coastline  # ty: ignore[unresolved-import]
 from tests.conftest import Terminal, make_grid
 
@@ -187,8 +190,7 @@ def test_layer_writes_the_coastline_coordinate(
     tmp_path: Path, land: shapely.Polygon
 ) -> None:
     path = tmp_path / "coastline.wkb.gz"
-    with gzip.open(path, "wb") as handle:
-        handle.write(shapely.to_wkb(land))
+    write_coastline(path, shapely.set_srid(land, 2193))
 
     layer = CoastlineLayer(CoastlineConfig(coastline=path), land, Terminal())
     # `make_grid` puts every point at one location. Move it well inland.

@@ -191,7 +191,11 @@ class MeshModel:
 
     @classmethod
     def from_path(cls, path: Path) -> Self:
-        mesh_dataset = TetrahedralMeshSchema.from_dataset(xr.load_dataset(path))
+        try:
+            mesh_dataset = TetrahedralMeshSchema.from_dataset(xr.load_dataset(path))
+        except ValueError as e:
+            e.add_note(f"The mesh is {path}.")
+            raise
 
         return cls(_mesh_model_from_tetra(mesh_dataset))
 

@@ -187,6 +187,7 @@ class Frame:
             "bottom_left_lon": corner_lon,
             "bottom_left_lat": corner_lat,
             "geometry": helpers.outline(transform, ni * resolution, nj * resolution),
+            "crs": coordinates.crs_name(orientation.crs),
         }
         return cls(ni, nj, resolution, chunks, transform, attrs)
 

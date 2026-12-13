@@ -71,6 +71,7 @@ def build_regular(config: RegularGridConfig) -> dict[str, Grid]:
         grid_azimuth=orientation.grid_azimuth,
         bottom_left_lon=min_lon,
         bottom_left_lat=min_lat,
+        crs=coordinates.crs_name(orientation.crs),
         resolution_z=config.resolution_z,
         resolution=min((config.resolution_x, config.resolution_y, config.resolution_z)),
         geometry=geometry,

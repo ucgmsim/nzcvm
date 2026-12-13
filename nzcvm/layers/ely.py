@@ -11,7 +11,7 @@ from shapely import Geometry
 
 from nzcvm import qualities
 from nzcvm.config.layers.ely import ElyLayerConfig
-from nzcvm.coordinates import Coordinate
+from nzcvm.coordinates import Coordinate, check_crs, crs_name
 from nzcvm.ely_taper import ely_vs_profile
 from nzcvm.grids.grid import ColumnSubset, grid_like_at_depth
 from nzcvm.layers.core import Layer
@@ -36,6 +36,8 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
         # outside the window still reads the store.
         self.interpolator = Surface.load(config.vs30).hold(geometry.bounds)
 
+        self.crs = crs_name(self.interpolator.crs)
+
     def __call__(
         self,
         grid: Grid,
@@ -49,8 +51,14 @@ class ElyLayer(Layer[ElyLayerConfig], config_cls=ElyLayerConfig):
             Grid chunk to evaluate.
         model_range :
             Priority range for velocity-model queries.
+
+        Raises
+        ------
+        ValueError
+            If the Vs30 surface isn't in the grid's CRS.
         """
         logger.debug("Beginning Ely Taper with model_range=%s", model_range)
+        check_crs(self.crs, grid.attrs["crs"], str(self.config.vs30))
 
         # Fast path: basins-only queries skip Ely entirely.
         if model_range == ModelRange.BASINS:

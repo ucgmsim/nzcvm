@@ -3,11 +3,15 @@ import warnings
 from dataclasses import dataclass, field
 
 from mashumaro import field_options
-from pyproj import CRS, Proj, Transformer
+from pyproj import CRS, Geod, Proj, Transformer
 
 from nzcvm.config.core import ConfigObject
 from nzcvm.config.validation import CRSStrategy, Latitude, Longitude
-from nzcvm.coordinates import NZGD2000_EPSG, WGS84_EPSG
+from nzcvm.coordinates import WGS84_EPSG
+
+#: How far (m) a datum may move a point from WGS84 before
+#: :attr:`Model.grid_azimuth` warns that the azimuth may skew.
+DATUM_SHIFT_TOLERANCE = 1.0
 
 
 @dataclass(frozen=True)
@@ -22,7 +26,7 @@ class Projection(ConfigObject):
     Attributes
     ----------
     crs :
-        Target projected CRS, such as ``EPSG:2193`` for NZTM2000.
+        The projected CRS, such as ``EPSG:2193`` for NZTM2000.
     """
 
     crs: CRS = field(metadata=field_options(serialization_strategy=CRSStrategy()))
@@ -73,23 +77,8 @@ class Model(Projection):
         projection = Proj(self.crs)
 
         geodetic_crs = self.crs.geodetic_crs
-
-        datum_shift_implied = geodetic_crs is None or geodetic_crs.to_epsg() not in (
-            # NZGD2000 is technically different, but the alignment is extremely
-            # close and the warning would be annoying to see on every run
-            # the code
-            NZGD2000_EPSG,
-            WGS84_EPSG,  # WGS84 itself
-        )
-
-        if datum_shift_implied:
-            msg = (
-                "Grid azimuth calculations assume a WGS84-compatible geodetic CRS. "
-                "Because the target CRS utilises a different underlying geodetic datum, "
-                "the calculated grid azimuth may experience slight skew due to orientation "
-                "and ellipsoidal geometry differences between WGS84 and the target datum."
-            )
-            warnings.warn(msg, UserWarning, stacklevel=2)
+        if geodetic_crs is None:
+            raise ValueError(f"{self.crs.name} has no geodetic CRS.")
 
         wgs84_to_geodetic = Transformer.from_crs(
             WGS84_EPSG, geodetic_crs, always_xy=True
@@ -97,6 +86,22 @@ class Model(Projection):
         native_lon, native_lat = wgs84_to_geodetic.transform(
             self.origin_lon, self.origin_lat
         )
+
+        # National datums tied to the ITRF, such as NZGD2000, GDA2020, ETRS89,
+        # NAD83 or SIRGAS, convert to WGS84 with a null transformation, and
+        # their north is WGS84's.  An older datum, such as NZGD49, shifts.
+        _, _, shift = Geod(ellps="WGS84").inv(
+            self.origin_lon, self.origin_lat, native_lon, native_lat
+        )
+        if shift > DATUM_SHIFT_TOLERANCE:
+            msg = (
+                "Grid azimuth calculations assume a WGS84-compatible geodetic CRS. "
+                f"The datum of {self.crs.name} moves the origin {shift:.0f} m from "
+                "WGS84, so the calculated grid azimuth may experience slight skew due "
+                "to orientation and ellipsoidal geometry differences between WGS84 "
+                "and the datum."
+            )
+            warnings.warn(msg, UserWarning, stacklevel=2)
 
         meridian_convergence = projection.get_factors(
             native_lon, native_lat
