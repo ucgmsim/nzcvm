@@ -16,10 +16,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import typer
 import xarray as xr
 from typer.testing import CliRunner
 
 from nzcvm import ely_taper
+from nzcvm.models.mesh import ModelType
 from nzcvm.scripts import banks
 
 runner = CliRunner()
@@ -37,8 +39,15 @@ _Z_FAR_FROM_DEM = 2000.0
 _Z_FAR_FROM_BPV = 450.0
 
 
-def _mesh_dataset(z_values: list[float], qp_qs: bool) -> xr.Dataset:
-    """One column of vertices at (x, y) = (1.5e6, 5.2e6), topped by the BPV top."""
+def _mesh_dataset(
+    z_values: list[float],
+    qp_qs: bool,
+    model_type: ModelType = ModelType.INTERPOLATE,
+) -> xr.Dataset:
+    """One column of vertices at (x, y) = (1.5e6, 5.2e6), topped by the BPV top.
+
+    Its one cell has the given ``model_type``.
+    """
     z = np.array([_BPV_DEPTH, *z_values], dtype=np.float32)
     n = len(z)
     data_vars = {
@@ -48,6 +57,7 @@ def _mesh_dataset(z_values: list[float], qp_qs: bool) -> xr.Dataset:
         "vp": ("p", np.full(n, np.nan, dtype=np.float32)),
         "vs": ("p", np.full(n, np.nan, dtype=np.float32)),
         "rho": ("p", np.full(n, np.nan, dtype=np.float32)),
+        "model_type": ("j", np.array([model_type], dtype=np.uint8)),
     }
     if qp_qs:
         data_vars["qp"] = ("p", np.full(n, 999.0, dtype=np.float32))
@@ -139,3 +149,16 @@ def test_main_without_qp_qs_leaves_them_absent(tmp_path: Path) -> None:
     out = xr.open_dataset(output_path)
     assert "qp" not in out.data_vars
     assert "qs" not in out.data_vars
+
+
+def test_main_rejects_depth_profile_mesh(tmp_path: Path) -> None:
+    """A depth-profile mesh ignores its vertex qualities, so the taper would do nothing."""
+    mesh_path = tmp_path / "mesh.zarr"
+    _mesh_dataset([_Z_MASKED], qp_qs=False, model_type=ModelType.DEPTH_PROFILE).to_zarr(
+        mesh_path, mode="w"
+    )
+    output_path = tmp_path / "out.zarr"
+
+    with pytest.raises(typer.BadParameter, match="--layered"):
+        banks.main(mesh_path, output_path)
+    assert not output_path.exists()

@@ -10,6 +10,7 @@ import typer
 import xarray as xr
 
 from nzcvm import ely_taper
+from nzcvm.models.mesh import ModelType
 
 app = typer.Typer(
     help="Apply the Ely GTL near-surface taper to the Banks Peninsula Volcanics mesh."
@@ -81,8 +82,21 @@ def main(
 
     The BPV top of each column is its shallowest vertex, so build the mesh
     with ``--no-pad-top``. A padded top would sit ``PAD_DEPTH`` above it.
+    Build it with ``--layered`` too: the taper rewrites the vertex qualities,
+    which only an interpolated mesh reads. A depth-profile mesh is rejected.
+
+    Raises
+    ------
+    typer.BadParameter
+        If any of the mesh's tetrahedra is not :attr:`ModelType.INTERPOLATE`.
     """
     dset = xr.open_dataset(mesh)
+    if (dset.model_type.values != ModelType.INTERPOLATE).any():
+        raise typer.BadParameter(
+            "the mesh is not interpolated, so it ignores the tapered vertex "
+            "qualities. Rebuild it with construct_mesh --layered.",
+            param_hint="'MESH'",
+        )
     # The mesh is depth-queried: its z is depth below the topography.
     dem_depth = dset.z.clip(min=0)
 
