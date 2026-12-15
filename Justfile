@@ -218,6 +218,34 @@ ep2020: ep2020_download
             --qp {{ ep2020_cache }}/Qpnzw2p2xyzltln.tbl.txt.gz \
             --qs {{ ep2020_cache }}/Qsnzw2p2xyzltln.tbl.txt.gz )
 
+# The CSN 2019 tomography of Chile (Potin et al. 2024, CC BY 4.0), from
+# https://doi.org/10.5281/zenodo.13146424. Checked against the record's MD5.
+# Its own directory and zip, since New Zealand's models are in another CRS and
+# a velocity model refuses a mix. docs/chile.md holds the attribution the
+# licence asks for, and goes in the zip. Set CHILE_CRS to build in another CRS,
+# such as EPSG:32718.
+csn2019_zenodo := "https://zenodo.org/records/13146424/files"
+csn2019_cache := "/var/tmp/csn2019"
+csn2019_archive := "chilean_tomography_csn_version_2019-publication_release"
+chile_crs := env("CHILE_CRS", "EPSG:32719")
+
+csn2019_download:
+    mkdir -p {{ csn2019_cache }}
+    cd {{ csn2019_cache }} && ( test -f {{ csn2019_archive }}.zip || \
+        curl -fsSL --retry 3 -o {{ csn2019_archive }}.zip {{ csn2019_zenodo }}/{{ csn2019_archive }}.zip )
+    cd {{ csn2019_cache }} && echo "27cbd4b19503bf6067150d9b134652d6  {{ csn2019_archive }}.zip" | md5sum --check --quiet
+    cd {{ csn2019_cache }} && unzip -qo {{ csn2019_archive }}.zip
+
+chile: csn2019_download
+    mkdir -p chile
+    @for block in 18_26 22_30 26_34 30_38 34_42 38_46; do \
+        test -d chile/csn2019_$block.zarr || uv run nzcvm/scripts/csn2019.py {{ csn2019_cache }}/{{ csn2019_archive }} $block chile/csn2019_$block.zarr --crs {{ chile_crs }} || exit 1; \
+    done
+    cp docs/chile.md chile/README.md
+    MODEL_PATH=$(realpath chile) uv run pytest -svv tests/test_models.py
+    rm -f chile.zip
+    zip -qr chile.zip chile
+
 models: ep2020 basins
     MODEL_PATH=$(realpath models) uv run pytest -svv tests/test_models.py
     zip -r models.zip models

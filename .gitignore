@@ -215,6 +215,7 @@ CLAUDE.md
 
 ### Local model/resource data & CLI-generated output (large, regenerable) ###
 /models/
+/chile/
 /resources/
 /models_pre_fix/
 /nzcvm_data/

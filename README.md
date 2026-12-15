@@ -88,9 +88,9 @@ Both are release assets. Each
 `models-vX.Y.Z.zip`, `resources-vX.Y.Z.zip` and `sites-vX.Y.Z.zip` (the site
 database) as assets, each with a `.sha256` checksum file. The
 [`vm-data-tip` prerelease](https://github.com/ucgmsim/nzcvm/releases/tag/vm-data-tip)
-holds `models-master.zip`, `resources-master.zip` and `sites-master.zip`,
-rebuilt on every push to master. Its files change without notice, so use a
-versioned release for anything you need to reproduce.
+holds `models-master.zip`, `resources-master.zip`, `sites-master.zip` and
+`chile-master.zip`, rebuilt on every push to master. Its files change without
+notice, so use a versioned release for anything you need to reproduce.
 
 ```sh
 tag=vX.Y.Z   # a release tag
@@ -116,6 +116,14 @@ copies it with [`rclone`](https://rclone.org) from
 name. Without `rclone`, ask a QuakeCoRE member for the file, put it in
 `resources/`, and run `just vs30`, which checks the SHA-256 and unzips it.
 Each release's `resources-vX.Y.Z.zip` also contains the Vs30.
+
+For Chile, each release also has `chile-vX.Y.Z.zip`, the tomography from 18°S to
+46°S (Potin et al. 2024), which `just chile` builds. It's in UTM zone 19S
+(EPSG:32719), so it's separate from the New Zealand models. To use it, set
+`model_path` to the unzipped `chile` directory. The grid and the rest of the
+data must be in that CRS too. It's tomography only, with no basins, DEM, Vs30,
+or coastline. [`docs/chile.md`](docs/chile.md) has its source, licence and
+limits, and how its six blocks blend.
 
 With no data to hand, build the synthetic dataset instead, then run against
 it:
