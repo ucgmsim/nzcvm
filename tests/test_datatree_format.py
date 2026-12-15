@@ -275,3 +275,30 @@ def test_to_netcdf_quantisation_compresses_variables(
     with h5py.File(path) as f:
         assert str(ZFP_FILTER) in f["grids/a/x"]._filters
         assert str(ZFP_FILTER) in f["qualities/a/vs"]._filters
+
+
+@pytest.mark.parametrize(
+    "codec",
+    [ZFPY(tolerance=0.5), Blosc(cname="lz4", clevel=4, shuffle=Blosc.SHUFFLE)],
+)
+def test_translation_drops_the_zarr_compressor_key(codec: ZFPY | Blosc) -> None:
+    dset = _dataset(v=(codec,))
+    # Zarr v2 style single-codec key, which has no meaning for HDF5.
+    dset["v"].encoding["compressor"] = codec
+
+    translated = _translate_compressor_to_hdf5(dset)
+
+    encoding = translated["v"].encoding
+    assert "compressor" not in encoding
+    assert encoding["compression"] in (ZFP_FILTER, BLOSC_FILTER)
+    # The input's encoding is untouched.
+    assert dset["v"].encoding["compressor"] is codec
+
+
+def test_translation_does_not_copy_the_array_data() -> None:
+    dset = _dataset(v=(ZFPY(tolerance=0.5),))
+
+    translated = _translate_compressor_to_hdf5(dset)
+
+    # Only encodings change, so the (potentially large) arrays are shared.
+    assert np.shares_memory(translated["v"].values, dset["v"].values)
