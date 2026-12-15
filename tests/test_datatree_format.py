@@ -162,6 +162,8 @@ def test_normalise_attributes_coerces_and_drops_unstorable_values() -> None:
             "geometry": GEOMETRY,
             "name": "a",
             "resolution": 100.0,
+            "azimuth": np.float32(0.0),
+            "offset": 0,
             "keywords": [],
             "comment": "",
             "missing": None,
@@ -176,6 +178,8 @@ def test_normalise_attributes_coerces_and_drops_unstorable_values() -> None:
         "geometry": shapely.to_wkt(GEOMETRY),
         "name": "a",
         "resolution": 100.0,
+        "azimuth": 0.0,
+        "offset": 0,
     }
     assert type(normalised.attrs["solver"]) is str
     # The input dataset keeps its own attributes.
@@ -193,7 +197,7 @@ def _ramp(offset: float) -> np.ndarray:
     return (100 * ii + 10 * jj + kk + offset).astype(np.float32)
 
 
-def _grid() -> Grid:
+def _grid(azimuth: float = 30.0) -> Grid:
     ramp = _ramp(0.0)
     return GridSchema.new(
         x=ramp,
@@ -207,9 +211,8 @@ def _grid() -> Grid:
         geometry=GEOMETRY,
         origin_lon=np.float32(170.0),
         origin_lat=np.float32(-43.0),
-        # Non-zero: zero-valued attributes are dropped (see issue #163).
-        azimuth=np.float32(30.0),
-        grid_azimuth=np.float32(30.0),
+        azimuth=np.float32(azimuth),
+        grid_azimuth=np.float32(azimuth),
         bottom_left_lon=np.float32(170.0),
         bottom_left_lat=np.float32(-43.0),
         crs="EPSG:2193",
@@ -259,6 +262,23 @@ def test_to_netcdf_writes_the_model_with_netcdf_safe_attributes(
             model.qualities["a"].vs.values,
             rtol=2.0**-7,
         )
+
+
+def test_to_netcdf_keeps_zero_valued_attributes(
+    model: VelocityModel, tmp_path: Path
+) -> None:
+    # A north-aligned grid has azimuth 0, which must not be dropped (#163).
+    model.grids["a"] = _grid(azimuth=0.0)
+    path = tmp_path / "model.h5"
+
+    to_netcdf(model, path, quantise_arrays=False)
+
+    with xr.open_datatree(path, engine="h5netcdf") as tree:
+        grid_attrs = tree["grids/a"].attrs
+        assert grid_attrs["azimuth"] == 0.0
+        assert grid_attrs["grid_azimuth"] == 0.0
+        read_back = VelocityModel.from_datatree(tree)
+        assert read_back.grids["a"].azimuth == 0.0
 
 
 @pytest.mark.xfail(
