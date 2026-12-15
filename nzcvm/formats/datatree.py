@@ -62,7 +62,10 @@ def _normalise_dataset_attributes(dset: xr.Dataset) -> xr.Dataset:
     attributes = {
         k: _coerce_attribute_value_to_netcdf(v)
         for k, v in dset.attrs.items()
-        if (v != 0 and v)
+        # Drop None and empty containers/strings (netCDF cannot store them),
+        # but keep falsy numbers such as azimuth=0.
+        if v is not None
+        and not (isinstance(v, (list, tuple, dict, str)) and len(v) == 0)
     }
     if "refinements" in attributes:
         attributes.pop("refinements")
