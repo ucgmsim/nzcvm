@@ -182,7 +182,7 @@ def blend_weight(top: Block, bottom: Block) -> np.ndarray:
     )
 
 
-def _header(directory: Path, name: str, wave: str) -> Path:
+def header_path(directory: Path, name: str, wave: str) -> Path:
     return directory / name / f"CHILE_{name}-s4_Simple.{wave}.mod.hdr"
 
 
@@ -237,7 +237,7 @@ def read_block(directory: Path, name: str) -> tuple[Block, pd.DataFrame]:
     ValueError
         If the P and S grids differ.
     """
-    headers = {wave: _header(directory, name, wave) for wave in "PS"}
+    headers = {wave: header_path(directory, name, wave) for wave in "PS"}
     block = Block.read(headers["P"])
     if Block.read(headers["S"]) != block:
         raise ValueError(f"Block {name}'s P and S grids differ.")
@@ -257,7 +257,7 @@ def read_block(directory: Path, name: str) -> tuple[Block, pd.DataFrame]:
 
     below = BLOCKS[BLOCKS.index(name) + 1 :]
     if below:
-        weight = blend_weight(block, Block.read(_header(directory, below[0], "P")))
+        weight = blend_weight(block, Block.read(header_path(directory, below[0], "P")))
         table["alpha"] = np.repeat(weight.ravel(), block.shape[2])
     return block, table
 

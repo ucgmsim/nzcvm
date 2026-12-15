@@ -18,8 +18,11 @@ run-name: >-
 #   sites-<branch>.zip     branch, and replaced on the same prerelease.
 #   resources-<branch>.zip
 #
-# The tomography of Chile is published beside them as `chile-<suffix>.zip`. It
-# is separate from the models because it's in another CRS (`just chile`).
+# Chile is published beside them as `chile-<suffix>.zip`: its tomography, DEM,
+# Vs30 and coastline, all from public data (`just chile`). It's separate since
+# it's in another CRS. Its 2 GB of downloads come from four services, so they
+# are cached, and if they fail the rest is published without Chile. The job
+# then fails at the end, and re-running it adds Chile.
 #
 # Each zip has a `.sha256` sidecar. The prerelease holds the newest build of
 # each branch and nothing older. Its files don't expire, and a branch's files
@@ -163,8 +166,20 @@ jobs:
         # Also zips sites/ into sites.zip.
         run: just sites --n-threads "$(nproc)"
 
-      - name: Build and test the tomography of Chile
-        # Downloads it from Zenodo, and zips chile/ into chile.zip.
+      - name: Cache the sources of Chile's data
+        # `just chile` checks them against the checksums in the Justfile each
+        # time, all but the shoreline. Change the key to download them again.
+        # GitHub drops a cache that nothing reads for a week.
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/chile/sources
+          key: chile-sources-1
+
+      - name: Build and test Chile's data
+        id: chile
+        # Also zips chile/ into chile.zip. Zenodo can take over half an hour.
+        continue-on-error: true
+        timeout-minutes: 120
         run: just chile
 
       - name: Checksum and describe the outputs
@@ -176,9 +191,11 @@ jobs:
           SITES_ABOUT: >-
             Site database: profiles, and Vs30, Z1.0 and Z2.5 per station
           RESOURCES_ABOUT: Vs30, DEM and coastline that the models build from
+          CHILE_OUTCOME: ${{ steps.chile.outcome }}
           CHILE_ABOUT: >-
-            Tomography of Chile in UTM zone 19S, adapted from
-            [Potin et al.](https://doi.org/10.5281/zenodo.13146424) (CC BY 4.0)
+            Tomography, DEM, Vs30 and coastline of Chile in UTM zone 19S, from
+            [Potin et al.](https://doi.org/10.5281/zenodo.13146424) (CC BY 4.0),
+            Copernicus and USGS. Its README has their terms
         run: |
           # A release's files go on that release. Any branch's go on the
           # rolling prerelease under the branch's name, so a dispatch from
@@ -200,7 +217,9 @@ jobs:
           row() { printf '| [%s](%s) | %s | `%s` |\n' "$@"; }
           rows=()
           mkdir -p publish
-          for kind in models sites resources chile; do
+          kinds=(models sites resources)
+          if [ "$CHILE_OUTCOME" = success ]; then kinds+=(chile); fi
+          for kind in "${kinds[@]}"; do
             name="$kind-$suffix.zip"
             sha=$(sha256sum "$kind.zip" | cut -d' ' -f1)
             mv "$kind.zip" "publish/$name"
@@ -290,3 +309,9 @@ jobs:
               --title "$title" --notes-file body.md \
               --prerelease --latest=false
           fi
+
+      - name: Report a failed build of Chile's data
+        if: steps.chile.outcome != 'success'
+        run: |
+          echo "::error::Chile's data is missing. Re-run to add it."
+          exit 1

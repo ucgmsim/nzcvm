@@ -61,7 +61,9 @@ checks = ["GL05", "GL10", "PR02", "PR07", "RT03", "YD01"]
 DEP002 = ["zfpy"]
 # scripts/site_database.py streams Parquet with pyarrow directly. The
 # `pandas[parquet]` extra is what guarantees it is installed.
-DEP003 = ["pyarrow"]
+# The `raster` extra's rioxarray brings rasterio, which nzcvm/scripts/chile.py
+# uses on its own.
+DEP003 = ["pyarrow", "rasterio"]
 # The benchmark scripts' helper modules, imported from benchmarks/ itself,
 # which Python puts on the path for a script it runs from there.
 DEP001 = ["_harness", "_synthetic"]

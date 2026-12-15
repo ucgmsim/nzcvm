@@ -218,31 +218,85 @@ ep2020: ep2020_download
             --qp {{ ep2020_cache }}/Qpnzw2p2xyzltln.tbl.txt.gz \
             --qs {{ ep2020_cache }}/Qsnzw2p2xyzltln.tbl.txt.gz )
 
-# The CSN 2019 tomography of Chile (Potin et al. 2024, CC BY 4.0), from
-# https://doi.org/10.5281/zenodo.13146424. Checked against the record's MD5.
-# Its own directory and zip, since New Zealand's models are in another CRS and
-# a velocity model refuses a mix. docs/chile.md holds the attribution the
-# licence asks for, and goes in the zip. Set CHILE_CRS to build in another CRS,
-# such as EPSG:32718.
-csn2019_zenodo := "https://zenodo.org/records/13146424/files"
-csn2019_cache := "/var/tmp/csn2019"
-csn2019_archive := "chilean_tomography_csn_version_2019-publication_release"
+# A complete data root for Chile, in chile/: the tomography, and the DEM, the
+# Vs30 and the coastline under it. It's apart from models/ and resources/ since
+# it's in another CRS, and a velocity model refuses a mix. docs/chile.md holds
+# the notices the sources' licences ask for, and goes in the zip. Set CHILE_CRS
+# to build it all in UTM zone 18S, EPSG:32718. Needs the AWS CLI and GDAL.
 chile_crs := env("CHILE_CRS", "EPSG:32719")
+chile_cache := "/var/tmp/chile"
+chile_sources := chile_cache / "sources"
+csn2019 := chile_cache / "chilean_tomography_csn_version_2019-publication_release"
+chile_tool := "uv run --extra raster nzcvm/scripts/chile.py"
 
-csn2019_download:
-    mkdir -p {{ csn2019_cache }}
-    cd {{ csn2019_cache }} && ( test -f {{ csn2019_archive }}.zip || \
-        curl -fsSL --retry 3 -o {{ csn2019_archive }}.zip {{ csn2019_zenodo }}/{{ csn2019_archive }}.zip )
-    cd {{ csn2019_cache }} && echo "27cbd4b19503bf6067150d9b134652d6  {{ csn2019_archive }}.zip" | md5sum --check --quiet
-    cd {{ csn2019_cache }} && unzip -qo {{ csn2019_archive }}.zip
+# Download a file unless it's there, then check it if there's a SHA-256. It has
+# its name only once it's whole, so an interrupted download isn't taken for it.
+[private]
+fetch file url sha256="":
+    mkdir -p $(dirname {{ file }})
+    test -f {{ file }} || ( curl -fsSL --retry 5 --retry-all-errors -o {{ file }}.part "{{ url }}" && mv {{ file }}.part {{ file }} )
+    test -z "{{ sha256 }}" || echo "{{ sha256 }}  {{ file }}" | sha256sum --check --quiet
 
-chile: csn2019_download
-    mkdir -p chile
+# Potin et al. (2024), CC BY 4.0: https://doi.org/10.5281/zenodo.13146424.
+chile_tomography_source: (fetch (chile_sources / "csn2019.zip") "https://zenodo.org/records/13146424/files/chilean_tomography_csn_version_2019-publication_release.zip" "bf4c12a2de1239d791b3b76029452e84b5059222530d0fc1b983b9702e848530")
+    unzip -qo {{ chile_sources }}/csn2019.zip -d {{ chile_cache }}
+
+chile_models: chile_tomography_source
+    mkdir -p chile/models
     @for block in 18_26 22_30 26_34 30_38 34_42 38_46; do \
-        test -d chile/csn2019_$block.zarr || uv run nzcvm/scripts/csn2019.py {{ csn2019_cache }}/{{ csn2019_archive }} $block chile/csn2019_$block.zarr --crs {{ chile_crs }} || exit 1; \
+        test -d chile/models/csn2019_$block.zarr || uv run nzcvm/scripts/csn2019.py {{ csn2019 }} $block chile/models/csn2019_$block.zarr --crs {{ chile_crs }} || exit 1; \
     done
+    MODEL_PATH=$(realpath chile/models) uv run pytest -svv tests/test_models.py
+
+# Copernicus GLO-90 tiles over 17°S to 47°S and 61°W to 77°W. GLO-90 has no
+# tile where a whole square degree is sea, and the DEM is 0 m there. The bucket's
+# own list says which those are. One missing for any other reason stops the
+# build: each copy has to succeed, and one SHA-256 covers the tiles' names and MD5s.
+chile_dem_tiles := chile_sources / "dem"
+chile_dem_sha256 := "dc73eb4e0bbe73af11e30c96b402bcb0cb75abc2cf7f9008ac46802daa5059d2"
+
+chile_dem_source: (fetch (chile_sources / "tileList.txt") "https://copernicus-dem-90m.s3.amazonaws.com/tileList.txt" "e5a5efe088e70506bc1007d22006bdcb09b0ec03177b62f9652363c13f49ed97")
+    mkdir -p {{ chile_dem_tiles }}
+    tr -d '\r' < {{ chile_sources }}/tileList.txt \
+        | grep -E '_S(1[89]|[23][0-9]|4[0-7])_00_W0(6[2-9]|7[0-7])_00_' \
+        | xargs -P 8 -I{} sh -c 'test -f {{ chile_dem_tiles }}/{}.tif || aws s3 cp --no-sign-request --only-show-errors s3://copernicus-dem-90m/{}/{}.tif {{ chile_dem_tiles }}/{}.tif'
+    cd {{ chile_dem_tiles }} && test "$(LC_ALL=C; export LC_ALL; md5sum *.tif | sha256sum | cut -d' ' -f1)" = {{ chile_dem_sha256 }}
+
+# 90 m, as the tiles are: 30 m would take the zip past the 2 GB a GitHub
+# release asset can be.
+chile_dem: chile_tomography_source chile_dem_source
+    @test -d chile/resources/dem.zarr || ( \
+        gdalbuildvrt -q -overwrite {{ chile_cache }}/dem.vrt {{ chile_dem_tiles }}/*.tif && \
+        extent=$({{ chile_tool }} extent {{ csn2019 }} 90 --crs {{ chile_crs }}) && \
+        gdalwarp -q -overwrite -t_srs {{ chile_crs }} -te $extent -tr 90 90 -r bilinear -et 0 \
+            -multi -wo NUM_THREADS=ALL_CPUS -wm 512 \
+            -co COMPRESS=DEFLATE -co PREDICTOR=3 -co TILED=YES -co BIGTIFF=YES \
+            {{ chile_cache }}/dem.vrt {{ chile_cache }}/dem.tif && \
+        {{ surface }} {{ chile_cache }}/dem.tif 1 chile/resources/dem.zarr --flip )
+
+# The land of the USGS and Esri Global Islands (https://doi.org/10.5066/P91ZCSGM),
+# simplified to 0.0003 degrees, about 30 m, its resolution. Layer 0 is the
+# islands over 1 km², and layer 3 the mainlands. The service writes the same
+# polygons differently each time, so there's no checksum. chile.py checks that
+# each reply is whole.
+islands := "https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/Global_Islands/FeatureServer"
+islands_query := "where=1%3D1&geometry=-78,-48,-60,-16&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&spatialRel=esriSpatialRelIntersects&outFields=OBJECTID&geometryPrecision=6&maxAllowableOffset=0.0003&f=geojson"
+chile_land := (chile_sources / "islands.geojson") + " " + (chile_sources / "mainlands.geojson")
+
+chile_coastline_source: (fetch (chile_sources / "islands.geojson") (islands + "/0/query?" + islands_query)) (fetch (chile_sources / "mainlands.geojson") (islands + "/3/query?" + islands_query))
+
+chile_coastline: chile_coastline_source
+    mkdir -p chile/resources
+    @test -f chile/resources/coastline.wkb.gz || {{ chile_tool }} coastline {{ chile_land }} chile/resources/coastline.wkb.gz --crs {{ chile_crs }}
+
+# The USGS global Vs30 map, 30 arcseconds (Heath et al. 2020).
+chile_vs30_source: (fetch (chile_sources / "global_vs30.grd") "https://apps.usgs.gov/shakemap_geodata/vs30/global_vs30.grd" "b07944c5be332c5a261777d23b3390fe8d5638f25b388b82f5dc1e98c6356011")
+
+chile_vs30: chile_tomography_source chile_coastline_source chile_vs30_source
+    @test -d chile/resources/vs30.zarr || {{ chile_tool }} vs30 {{ chile_sources }}/global_vs30.grd {{ csn2019 }} {{ chile_land }} chile/resources/vs30.zarr --crs {{ chile_crs }}
+
+chile: chile_models chile_dem chile_vs30 chile_coastline
     cp docs/chile.md chile/README.md
-    MODEL_PATH=$(realpath chile) uv run pytest -svv tests/test_models.py
     rm -f chile.zip
     zip -qr chile.zip chile
 

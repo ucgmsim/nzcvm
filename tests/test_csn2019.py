@@ -40,7 +40,7 @@ def _write_block(directory: Path, name: str, block: Block, vs: np.ndarray) -> No
     """Write *block* with the given Vs (km/s) at its nodes, and Vp = 1.8 Vs."""
     (directory / name).mkdir()
     for wave, velocity in (("P", 1.8 * vs), ("S", vs)):
-        header = csn2019._header(directory, name, wave)
+        header = csn2019.header_path(directory, name, wave)
         spacing = " ".join([f"{block.spacing}"] * 3)
         header.write_text(
             f"{' '.join(map(str, block.shape))} {' '.join(map(str, block.start))} "
@@ -209,7 +209,7 @@ def test_other_nonlinloc_grids_are_rejected(
     tmp_path: Path, old: str, new: str, match: str
 ) -> None:
     _write_block(tmp_path, BLOCKS[-1], TOP, np.full(TOP.shape, 3.0))
-    header = csn2019._header(tmp_path, BLOCKS[-1], "P")
+    header = csn2019.header_path(tmp_path, BLOCKS[-1], "P")
     header.write_text(header.read_text().replace(old, new))
     with pytest.raises(ValueError, match=match):
         csn2019.read_block(tmp_path, BLOCKS[-1])
@@ -217,7 +217,7 @@ def test_other_nonlinloc_grids_are_rejected(
 
 def test_different_p_and_s_grids_are_rejected(tmp_path: Path) -> None:
     _write_block(tmp_path, BLOCKS[-1], TOP, np.full(TOP.shape, 3.0))
-    header = csn2019._header(tmp_path, BLOCKS[-1], "S")
+    header = csn2019.header_path(tmp_path, BLOCKS[-1], "S")
     header.write_text(header.read_text().replace("latOrig -30.0", "latOrig -31.0"))
     with pytest.raises(ValueError, match="P and S grids differ"):
         csn2019.read_block(tmp_path, BLOCKS[-1])
