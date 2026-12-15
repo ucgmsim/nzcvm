@@ -74,7 +74,7 @@ vis = ["pyvista>=0.47.2", "matplotlib>=3.10"]
 raster = ["rioxarray>=0.22.0"]
 # `nzcvm coastline`: region_geo holds the land polygons, and brings geopandas.
 # Only building a coastline file needs it, not reading one.
-coastline = ["region-geo>=2026.12.1"]
+coastline = ["region-geo>=2026.12.3"]
 
 [project.scripts]
 nzcvm = "nzcvm.scripts.nzcvm_cli:app"
@@ -93,11 +93,6 @@ target = "nzcvm.nzcvm"
 binding = "PyO3"
 # Release unless SETUPTOOLS_RUST_CARGO_PROFILE overrides it.
 debug = false
-
-# Temporary, until region_geo releases the region of Chile (ucgmsim/region_geo#6).
-# Then drop this and raise the `coastline` extra's minimum to that release.
-[tool.uv.sources]
-region-geo = { git = "https://github.com/ucgmsim/region_geo", rev = "c576d249534025f8e459ea26167bdefeafa8e904" }
 
 [tool.uv]
 cache-keys = [
