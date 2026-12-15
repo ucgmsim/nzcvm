@@ -227,7 +227,7 @@ chile_crs := env("CHILE_CRS", "EPSG:32719")
 chile_cache := "/var/tmp/chile"
 chile_sources := chile_cache / "sources"
 csn2019 := chile_cache / "chilean_tomography_csn_version_2019-publication_release"
-chile_tool := "uv run --extra raster nzcvm/scripts/chile.py"
+chile_tool := "uv run --extra raster --extra coastline nzcvm/scripts/chile.py"
 
 # Download a file unless it's there, then check it if there's a SHA-256. It has
 # its name only once it's whole, so an interrupted download isn't taken for it.
@@ -274,26 +274,18 @@ chile_dem: chile_tomography_source chile_dem_source
             {{ chile_cache }}/dem.vrt {{ chile_cache }}/dem.tif && \
         {{ surface }} {{ chile_cache }}/dem.tif 1 chile/resources/dem.zarr --flip )
 
-# The land of the USGS and Esri Global Islands (https://doi.org/10.5066/P91ZCSGM),
-# simplified to 0.0003 degrees, about 30 m, its resolution. Layer 0 is the
-# islands over 1 km², and layer 3 the mainlands. The service writes the same
-# polygons differently each time, so there's no checksum. chile.py checks that
-# each reply is whole.
-islands := "https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/Global_Islands/FeatureServer"
-islands_query := "where=1%3D1&geometry=-78,-48,-60,-16&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&spatialRel=esriSpatialRelIntersects&outFields=OBJECTID&geometryPrecision=6&maxAllowableOffset=0.0003&f=geojson"
-chile_land := (chile_sources / "islands.geojson") + " " + (chile_sources / "mainlands.geojson")
-
-chile_coastline_source: (fetch (chile_sources / "islands.geojson") (islands + "/0/query?" + islands_query)) (fetch (chile_sources / "mainlands.geojson") (islands + "/3/query?" + islands_query))
-
-chile_coastline: chile_coastline_source
+# The land around Chile from region_geo (the USGS and Esri Global Islands). The
+# edges of the box count as coast where they cross land, so they are 200 km or
+# more from the tomography.
+chile_coastline:
     mkdir -p chile/resources
-    @test -f chile/resources/coastline.wkb.gz || {{ chile_tool }} coastline {{ chile_land }} chile/resources/coastline.wkb.gz --crs {{ chile_crs }}
+    @test -f chile/resources/coastline.wkb.gz || uv run --extra coastline nzcvm coastline main chile/resources/coastline.wkb.gz --region cl --crs {{ chile_crs }} --bbox -78.0 -48.0 -60.0 -16.0
 
 # The USGS global Vs30 map, 30 arcseconds (Heath et al. 2020).
 chile_vs30_source: (fetch (chile_sources / "global_vs30.grd") "https://apps.usgs.gov/shakemap_geodata/vs30/global_vs30.grd" "b07944c5be332c5a261777d23b3390fe8d5638f25b388b82f5dc1e98c6356011")
 
-chile_vs30: chile_tomography_source chile_coastline_source chile_vs30_source
-    @test -d chile/resources/vs30.zarr || {{ chile_tool }} vs30 {{ chile_sources }}/global_vs30.grd {{ csn2019 }} {{ chile_land }} chile/resources/vs30.zarr --crs {{ chile_crs }}
+chile_vs30: chile_tomography_source chile_vs30_source
+    @test -d chile/resources/vs30.zarr || {{ chile_tool }} vs30 {{ chile_sources }}/global_vs30.grd {{ csn2019 }} chile/resources/vs30.zarr --crs {{ chile_crs }}
 
 chile: chile_models chile_dem chile_vs30 chile_coastline
     cp docs/chile.md chile/README.md

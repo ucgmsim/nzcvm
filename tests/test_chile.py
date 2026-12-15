@@ -1,13 +1,12 @@
 """Tests for the surfaces that go with the tomography of Chile.
 
 The sources here are small stand-ins for the real ones. The tomography is its
-headers alone, with few nodes over the real blocks. The shoreline is made up,
-and the Vs30 grid is linear in longitude and latitude on land.
+headers alone, with few nodes over the real blocks. The land is made up, and
+the Vs30 grid is linear in longitude and latitude on it.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +16,6 @@ import xarray as xr
 from pyproj import Transformer
 from typer.testing import CliRunner
 
-from nzcvm.layers.coastline import read_coastline
 from nzcvm.scripts import chile, csn2019
 
 UTM = csn2019.CHILE_CRS
@@ -32,39 +30,26 @@ ORIGINS = (
     (-38.0, -71.21),
     (-41.97, -72.25),
 )
-#: A continent east of 71.5°W, which the sources cut.
+#: A continent east of 71.5°W.
 MAINLAND = shapely.box(-71.5, -60.0, -40.0, 0.0)
-#: An island of about 90 km², and one of about 0.01 km².
-ISLANDS = [
-    shapely.box(-74.1, -40.1, -74.0, -40.0),
-    shapely.box(-75, -35, -74.999, -34.999),
-]
-
-
-def _reply(path: Path, land: list[shapely.Geometry], **properties: object) -> Path:
-    """Write *land* as the feature service replies with it."""
-    features = [
-        {"type": "Feature", "geometry": json.loads(shapely.to_geojson(part))}
-        for part in land
-    ]
-    path.write_text(
-        json.dumps(
-            {
-                "type": "FeatureCollection",
-                "features": features,
-                "properties": properties,
-            }
-        )
-    )
-    return path
+#: An islet off it, which a model's coastline leaves out.
+ISLET = shapely.box(-73.0, -35.0, -72.99, -34.99)
 
 
 @pytest.fixture
-def shorelines(tmp_path: Path) -> list[Path]:
-    return [
-        _reply(tmp_path / "islands.geojson", ISLANDS),
-        _reply(tmp_path / "mainlands.geojson", [MAINLAND]),
-    ]
+def made_up_land(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make :data:`MAINLAND` and :data:`ISLET` the land of the region the Vs30 reads."""
+    region_geo = pytest.importorskip("region_geo")
+    geopandas = pytest.importorskip("geopandas")
+    path = tmp_path / "coastline.gpkg"
+    land = {
+        "name": ["", ""],
+        "group": ["Mainland", "Small island"],
+        "geometry": [MAINLAND, ISLET],
+    }
+    geopandas.GeoDataFrame(land, crs="EPSG:4326").to_file(path)
+    region = region_geo.Region(chile.REGION, "Made-up land", path)
+    monkeypatch.setitem(region_geo.regions.REGIONS, chile.REGION, region)
 
 
 @pytest.fixture
@@ -107,39 +92,6 @@ def test_extent_outside_the_sources_is_rejected(
         chile.block_bounds(tomography, UTM, 90.0)
 
 
-def test_coastline_keeps_the_mainland_and_large_islands(
-    shorelines: list[Path], tmp_path: Path
-) -> None:
-    output = tmp_path / "coastline.wkb.gz"
-    _invoke("coastline", *shorelines, output)
-
-    land = read_coastline(output)
-    assert shapely.get_srid(land) == 32719
-    assert len(shapely.get_parts(land)) == 2
-    for lon, lat, on_land in (
-        (-71, -33, True),
-        (-72, -33, False),
-        (-74.05, -40.05, True),
-    ):
-        assert land.contains(shapely.Point(TO_UTM.transform(lon, lat))) == on_land
-    # The cut through the continent isn't coast, so it's outside the sources.
-    edge = land.boundary.distance(shapely.Point(TO_UTM.transform(-61.0, -33.0)))
-    assert edge > 50e3
-
-
-def test_an_incomplete_shoreline_is_rejected(tmp_path: Path) -> None:
-    cut = _reply(tmp_path / "cut.geojson", ISLANDS, exceededTransferLimit=True)
-    with pytest.raises(ValueError, match="cut short at 2"):
-        chile.read_land([cut])
-
-
-def test_an_error_reply_is_rejected(tmp_path: Path) -> None:
-    error = tmp_path / "error.geojson"
-    error.write_text('{"error": {"code": 500, "message": "Timed out"}}')
-    with pytest.raises(ValueError, match="Timed out"):
-        chile.read_land([error])
-
-
 def test_water_takes_the_nearest_lands_vs30() -> None:
     land = np.array([[0, 0, 0, 0, 1, 1, 1, 1, 1]], dtype=bool)
     vs30 = np.array([[600, 600, 600, 600, 600, 300, 400, 600, 700]], dtype=np.float32)
@@ -150,7 +102,7 @@ def test_water_takes_the_nearest_lands_vs30() -> None:
 
 
 def test_vs30_is_the_map_on_land_and_has_no_water(
-    shorelines: list[Path], tomography: Path, tmp_path: Path
+    made_up_land: None, tomography: Path, tmp_path: Path
 ) -> None:
     rasterio = pytest.importorskip("rasterio")
     step = 0.25  # Coarser than the surface, or GDAL averages the map.
@@ -162,6 +114,8 @@ def test_vs30_is_the_map_on_land_and_has_no_water(
 
     values = field(*np.meshgrid(lon, lat)).astype(np.float32)
     values[:, lon < -71.5] = chile.WATER_VS30
+    # The map has a value of its own on the islet.
+    values[np.argmin(abs(lat + 34.995)), np.argmin(abs(lon + 72.995))] = 180.0
     grid = tmp_path / "vs30.tif"
     with rasterio.open(
         grid,
@@ -177,7 +131,7 @@ def test_vs30_is_the_map_on_land_and_has_no_water(
         raster.write(values, 1)
 
     output = tmp_path / "vs30.zarr"
-    _invoke("vs30", grid, tomography, *shorelines, output, "--spacing", 10000)
+    _invoke("vs30", grid, tomography, output, "--spacing", 10000)
 
     surface = xr.open_zarr(output)
     assert surface.attrs["crs"] == UTM

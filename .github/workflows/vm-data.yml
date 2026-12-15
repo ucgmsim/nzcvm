@@ -20,7 +20,7 @@ run-name: >-
 #
 # Chile is published beside them as `chile-<suffix>.zip`: its tomography, DEM,
 # Vs30 and coastline, all from public data (`just chile`). It's separate since
-# it's in another CRS. Its 2 GB of downloads come from four services, so they
+# it's in another CRS. Its 2 GB of downloads come from three services, so they
 # are cached, and if they fail the rest is published without Chile. The job
 # then fails at the end, and re-running it adds Chile.
 #
@@ -168,7 +168,7 @@ jobs:
 
       - name: Cache the sources of Chile's data
         # `just chile` checks them against the checksums in the Justfile each
-        # time, all but the shoreline. Change the key to download them again.
+        # time. Change the key to download them again.
         # GitHub drops a cache that nothing reads for a week.
         uses: actions/cache@v4
         with:

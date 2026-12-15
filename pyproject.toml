@@ -94,6 +94,11 @@ binding = "PyO3"
 # Release unless SETUPTOOLS_RUST_CARGO_PROFILE overrides it.
 debug = false
 
+# Temporary, until region_geo releases the region of Chile (ucgmsim/region_geo#6).
+# Then drop this and raise the `coastline` extra's minimum to that release.
+[tool.uv.sources]
+region-geo = { git = "https://github.com/ucgmsim/region_geo", rev = "c576d249534025f8e459ea26167bdefeafa8e904" }
+
 [tool.uv]
 cache-keys = [
   { file = "pyproject.toml" },

@@ -73,8 +73,10 @@ Cite:
 
 ### Coastline
 
-The coastline is from the Global Islands of the USGS and Esri, in the public
-domain in the United States:
+The coastline is the `cl` region of
+[`region_geo`](https://github.com/ucgmsim/region_geo), Argentina's side included.
+That comes from the Global Islands of the USGS and Esri, in the public domain in
+the United States:
 
 > Sayre, R. (2023). *Global Islands*. U.S. Geological Survey data release.
 > <https://doi.org/10.5066/P91ZCSGM>

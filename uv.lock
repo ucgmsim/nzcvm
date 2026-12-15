@@ -1348,7 +1348,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pyproj", specifier = ">=3.7.2" },
     { name = "pyvista", marker = "extra == 'vis'", specifier = ">=0.47.2" },
-    { name = "region-geo", marker = "extra == 'coastline'", specifier = ">=2026.12.1" },
+    { name = "region-geo", marker = "extra == 'coastline'", git = "https://github.com/ucgmsim/region_geo?rev=c576d249534025f8e459ea26167bdefeafa8e904" },
     { name = "rich", specifier = ">=14.3.3" },
     { name = "rioxarray", marker = "extra == 'raster'", specifier = ">=0.22.0" },
     { name = "scipy", specifier = ">=1.17.1" },
@@ -1901,16 +1901,12 @@ wheels = [
 
 [[package]]
 name = "region-geo"
-version = "2026.12.2"
-source = { registry = "https://pypi.org/simple" }
+version = "2026.12.3.dev1+gc576d2495"
+source = { git = "https://github.com/ucgmsim/region_geo?rev=c576d249534025f8e459ea26167bdefeafa8e904#c576d249534025f8e459ea26167bdefeafa8e904" }
 dependencies = [
     { name = "geopandas" },
     { name = "numpy" },
     { name = "shapely" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/75/71/411fffefa9c20406d3fe251ba8738cecf1c261a07851c95f437ca6e8fdbd/region_geo-2026.12.2.tar.gz", hash = "sha256:2d221b02f8a3a383efec2a405b941dd44f91387fb86e7ef2973085d6af87e61b", size = 13064200, upload-time = "2026-12-11T00:52:23.345Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/dc/9e/b292e43d82ff977deb7a56457d1a1877a4862c091b3490e7204d1cc8f1dc/region_geo-2026.12.2-py3-none-any.whl", hash = "sha256:fb947b0fd97a3cb8276a6574781f2c9dd947e22b0bb7a30906e9b746bf76e9bb", size = 12959252, upload-time = "2026-12-11T00:52:21.01Z" },
 ]
 
 [[package]]

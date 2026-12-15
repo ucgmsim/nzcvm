@@ -1,7 +1,6 @@
 """``nzcvm coastline`` builds a coastline the layer reads from region_geo's polygons.
 
-region_geo carries the New Zealand coastline with it, so these read no
-network. They skip without the ``coastline`` extra.
+region_geo carries its coastlines with it, so these work offline. They skip without the ``coastline`` extra.
 """
 
 from __future__ import annotations
@@ -79,3 +78,13 @@ def test_small_islands_are_left_out() -> None:
 def test_the_crs_needs_an_epsg_code() -> None:
     with pytest.raises(ValueError, match="EPSG code"):
         region_coastline("+proj=utm +zone=59 +south +ellps=GRS80", bbox=BBOX)
+
+
+def test_chiles_land_has_no_coast_at_the_border() -> None:
+    """The models of Chile go east of the Andes, so the land has to as well."""
+    land = region_coastline("EPSG:32719", "cl", (-74.0, -36.0, -64.0, -30.0))
+    to_utm = pyproj.Transformer.from_crs(4326, 32719, always_xy=True)
+    # Santiago and Mendoza, either side of the Andes, and off Valparaíso.
+    x, y = to_utm.transform([-70.65, -68.84, -72.5], [-33.45, -32.89, -33.0])
+    assert shapely.contains_xy(land, x, y).tolist() == [True, True, False]
+    assert land.covers(shapely.LineString(np.transpose([x[:2], y[:2]])))
