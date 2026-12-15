@@ -87,3 +87,16 @@ GDAL
 [Pp]latformdirs
 von
 Karman
+
+# Authors and places
+Ajala
+Barrientos
+Brocher
+Madariaga
+Persaud
+Potin
+Worden
+Smoczyk
+Sayre
+Esri
+[Bb]ilinearly

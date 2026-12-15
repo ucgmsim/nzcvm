@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 import numpy as np
 import pandas as pd
+import shapely
 import typer
 from pyproj import CRS, Transformer
 from scipy.spatial.transform import Rotation
@@ -88,6 +89,8 @@ class TomographyModel:
     # Some models don't contain a qp/qs column, so prefill where that makes sense.
     qp: str = "qp"
     qs: str = "qs"
+    # Opacity, for a model that blends into the one beneath it. Without it, 1.
+    alpha: str = "alpha"
     #: The projected CRS :attr:`affine_inverse` maps from.
     crs: CRS = field(default_factory=lambda: CRS(DEFAULT_CRS))
     #: Keyword arguments :func:`pandas.read_csv` reads the table with.
@@ -205,6 +208,8 @@ def data_frame_to_mesh(
     df: pd.DataFrame,
     tomography_model: TomographyModel,
     crs: CRS | str | None = None,
+    priority: int = np.iinfo(np.uint8).max,
+    geometry: shapely.Geometry | None = None,
 ) -> TetrahedralMesh:
     """Tetrahedralise a tomography table.
 
@@ -225,6 +230,12 @@ def data_frame_to_mesh(
     crs :
         Projected CRS of the mesh.  Defaults to the model's,
         :attr:`TomographyModel.crs`.
+    priority :
+        Priority of the mesh, which is under every mesh with a lower one.
+        Defaults to the lowest there is.
+    geometry :
+        Footprint of the mesh in *crs*. A velocity model that it doesn't meet
+        skips the mesh. Without it, every velocity model loads the mesh.
 
     Returns
     -------
@@ -251,6 +262,11 @@ def data_frame_to_mesh(
     else:
         qp = df[tomography_model.qp].to_numpy()
 
+    if tomography_model.alpha not in df.columns:
+        alpha = np.ones(len(df))
+    else:
+        alpha = df[tomography_model.alpha].to_numpy()
+
     model_x = df[tomography_model.x].to_numpy()
     model_y = df[tomography_model.y].to_numpy()
     model_z = df[tomography_model.z].to_numpy()
@@ -274,6 +290,7 @@ def data_frame_to_mesh(
     vs = vs[sorter]
     qp = qp[sorter]
     qs = qs[sorter]
+    alpha = alpha[sorter]
 
     naive_idx = tet_connectivity(nz, ny, nx)
 
@@ -298,11 +315,10 @@ def data_frame_to_mesh(
         "vs": vs[morton_sorter].astype(np.float32),
         "qp": qp[morton_sorter].astype(np.float32),
         "qs": qs[morton_sorter].astype(np.float32),
-        "alpha": np.ones(len(points), dtype=np.float32),
+        "alpha": alpha[morton_sorter].astype(np.float32),
     }
     num_cells = len(connectivity)
     model_type = np.full(num_cells, CellModel.INTERPOLATE, dtype=np.uint8)
-    priority = np.full(num_cells, np.iinfo(np.uint8).max, dtype=np.uint8)
 
     # The vertices are in the model's local frame. Its bounds go in world
     # coordinates, mapped back through the inverse of the world-to-local map.
@@ -337,10 +353,10 @@ def data_frame_to_mesh(
         connectivity=connectivity,
         cell_data={
             "model_type": model_type,
-            "priority": priority,
+            "priority": np.full(num_cells, priority, dtype=np.uint8),
         },
         field_data=field_data,
-        geometry=None,
+        geometry=geometry,
         crs=mesh_crs,
     )
 
