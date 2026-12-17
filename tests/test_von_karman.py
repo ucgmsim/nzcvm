@@ -230,12 +230,29 @@ def test_unset_section_values_carry_on_from_above(
     [
         [Section(depth=2000.0), Section(depth=1000.0)],
         [Section(depth=1000.0), Section(depth=1000.0)],
+        [Section(elevation=2000.0), Section(elevation=1000.0)],
     ],
-    ids=["decreasing", "repeated"],
+    ids=["decreasing", "repeated", "decreasing-elevation"],
 )
 def test_config_rejects_unordered_sections(sections: list[Section]) -> None:
     with pytest.raises(InvalidFieldValue, match="increase strictly"):
         _config(sections=sections)
+
+
+def test_config_rejects_sections_in_both_depth_and_elevation() -> None:
+    with pytest.raises(InvalidFieldValue, match="all set depth or all set elevation"):
+        _config(sections=[Section(depth=1000.0), Section(elevation=2000.0)])
+
+
+@pytest.mark.parametrize("levels", [{}, {"depth": 1000.0, "elevation": 1000.0}])
+def test_section_takes_exactly_one_of_depth_and_elevation(levels: dict) -> None:
+    with pytest.raises(InvalidFieldValue, match="exactly one"):
+        Section(**levels)
+
+
+def test_section_rejects_an_elevation_above_sea_level() -> None:
+    with pytest.raises(InvalidFieldValue):
+        Section(elevation=-100.0)
 
 
 @pytest.mark.parametrize(
@@ -262,6 +279,7 @@ def test_section_rejects_invalid_values(overrides: dict) -> None:
         {"correlation_length": 0.0},
         {"vertical_correlation_length": -1.0},
         {"min_wavelength": 0.0},
+        {"max_depth": 0.0},
         {"modes": 0},
         {"seed": -1},
         {"components": []},
@@ -540,6 +558,69 @@ def test_a_std_only_section_tapers_the_stationary_field() -> None:
     )
 
 
+@pytest.mark.parametrize("vertical", list(Vertical))
+def test_elevation_sections_follow_z_and_not_depth(vertical: Vertical) -> None:
+    """Elevation sections give the factors depth sections would if the depth
+    were the elevation, whichever coordinate the field varies with."""
+    grid = _scattered_grid()
+    grid["depth"] = grid.z + np.float32(3000.0)
+    elevation = [
+        dataclasses.replace(section, depth=None, elevation=section.depth)
+        for section in GRAVES_PITARKA
+    ]
+    config = _config(std=0.1, vertical=vertical, sections=elevation)
+    layer = VonKarmanLayer(config, grid.geometry, Terminal())
+    by_depth = VonKarmanLayer(
+        dataclasses.replace(config, sections=GRAVES_PITARKA), grid.geometry, Terminal()
+    )
+    x, y, z, depth = (grid[name].to_numpy() for name in ("x", "y", "z", "depth"))
+    phase = z if vertical is Vertical.ELEVATION else depth
+    expected = 1.0 + by_depth.perturbation(x, y, phase, z)
+    assert _perturbation(layer, grid) == pytest.approx(expected, rel=1e-6)
+    assert not np.allclose(_perturbation(by_depth, grid), expected, rtol=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# Maximum depth
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sections", [[], GRAVES_PITARKA], ids=["stationary", "gp16"])
+def test_max_depth_perturbs_only_the_points_above_it(sections: list[Section]) -> None:
+    """Above it the factors don't change by a bit; at and below it the
+    values don't."""
+    grid = _scattered_grid()
+    max_depth = float(np.median(grid.depth))
+    grid["depth"][0, 0, 0] = max_depth
+    config = _config(sections=sections)
+    everywhere = VonKarmanLayer(config, grid.geometry, Terminal())(grid)
+    limited = VonKarmanLayer(
+        dataclasses.replace(config, max_depth=max_depth), grid.geometry, Terminal()
+    )(grid)
+    above = grid.depth < max_depth
+    assert 0 < above.sum() < above.size
+    background = Terminal()(grid)
+    for component in config.components:
+        xr.testing.assert_identical(
+            limited[component],
+            everywhere[component].where(above, background[component]),
+        )
+
+
+def test_a_chunk_below_max_depth_skips_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    grid = _scattered_grid()
+    grid["depth"] = grid.depth + np.float32(1000.0)
+    layer = VonKarmanLayer(_config(max_depth=1000.0), grid.geometry, Terminal())
+
+    def fail(*_args: object) -> None:
+        raise AssertionError("evaluated the field below max_depth")
+
+    monkeypatch.setattr(layer, "perturbation", fail)
+    xr.testing.assert_identical(layer(grid), Terminal()(grid))
+
+
 def _variances(
     config: VonKarmanConfig, depths: np.ndarray, seeds: int = 40
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -559,8 +640,8 @@ def _variances(
         perturbation = layer.perturbation(*points.T, depths[at].astype(np.float32))
         measured += np.bincount(at, perturbation.astype(np.float64) ** 2) / 2000
         kept = np.diag(layer.field.gram)[layer.columns]
-        sigma = np.interp(depths, layer.depths, layer.stds)
-        predicted += sigma**2 * np.interp(depths, layer.depths, kept)
+        sigma = np.interp(depths, layer.levels, layer.stds)
+        predicted += sigma**2 * np.interp(depths, layer.levels, kept)
     return measured / seeds, predicted / seeds
 
 

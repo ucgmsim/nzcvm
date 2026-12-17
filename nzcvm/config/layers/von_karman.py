@@ -2,6 +2,8 @@ import itertools
 from dataclasses import dataclass, field
 from typing import Annotated
 
+from mashumaro.exceptions import InvalidFieldValue
+
 from nzcvm.components import Component
 from nzcvm.config.core import ConfigObject
 from nzcvm.config.validation import (
@@ -19,57 +21,91 @@ from .core import LayerConfig
 
 @dataclass
 class Section(ConfigObject):
-    """The perturbation's parameters at one depth below the topography.
+    """The perturbation's parameters at one depth or elevation.
 
-    A value left unset carries on from the section above, or from the
-    surface (the :class:`VonKarmanConfig` itself) for the first, so a
-    section changes only what it names.
+    Set exactly one of ``depth`` or ``elevation``.  A value left unset
+    carries on from the section above, or from the surface (the
+    :class:`VonKarmanConfig` itself) for the first.  A section changes only
+    what it names.
 
     Attributes
     ----------
     depth :
         Depth below the topography in metres, whatever the layer's
         ``vertical``.
+    elevation :
+        Elevation in metres below sea level: nzcvm's elevations are positive
+        down, like ``grid.z``.  It must be below sea level, where the
+        top-level values hold.
     std :
-        Standard deviation of the fractional perturbation at *depth*.
+        Standard deviation of the fractional perturbation there.
     correlation_length :
-        Horizontal correlation length at *depth*, in metres.
+        Horizontal correlation length there, in metres.
     vertical_correlation_length :
-        Vertical correlation length at *depth*, in metres.  Until the surface
+        Vertical correlation length there, in metres.  Until the surface
         or a section sets one, it follows the horizontal length, so an
         isotropic field stays isotropic.  Once one is set, it carries on
         from above like the others.
     """
 
-    depth: PositiveFloat
+    depth: PositiveFloat | None = None
+    elevation: PositiveFloat | None = None
     std: PositiveFloat | None = None
     correlation_length: PositiveFloat | None = None
     vertical_correlation_length: PositiveFloat | None = None
 
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if (self.depth is None) == (self.elevation is None):
+            raise InvalidFieldValue(
+                field_name="depth",
+                field_type=float,
+                field_value={"depth": self.depth, "elevation": self.elevation},
+                holder_class=self.__class__,
+                msg="Set exactly one of depth or elevation.",
+            )
 
-def _increasing_depths(sections: list[Section]) -> list[Section]:
-    """Raise unless the sections' depths increase strictly."""
-    depths = [section.depth for section in sections]
-    if any(upper >= lower for upper, lower in itertools.pairwise(depths)):
-        raise ValueError(f"Section depths must increase strictly, got {depths}.")
+    @property
+    def vertical(self) -> Vertical:
+        """The coordinate that places the section."""
+        return Vertical.ELEVATION if self.depth is None else Vertical.DEPTH
+
+    @property
+    def level(self) -> float:
+        """The section's ``depth``, or its ``elevation`` if it sets that."""
+        level = self.elevation if self.depth is None else self.depth
+        assert level is not None  # __post_init__ checks that one is set.
+        return level
+
+
+def _ordered_sections(sections: list[Section]) -> list[Section]:
+    """Raise unless the sections share a coordinate and go strictly down."""
+    if len({section.vertical for section in sections}) > 1:
+        raise ValueError("Sections must all set depth or all set elevation.")
+    levels = [section.level for section in sections]
+    if any(upper >= lower for upper, lower in itertools.pairwise(levels)):
+        raise ValueError(
+            f"Section depths or elevations must increase strictly, got {levels}."
+        )
     return sections
 
 
 @dataclass(frozen=True)
 class Knot:
-    """The perturbation's parameters at one depth, with any unset filled in.
+    """The perturbation's parameters at one level, with any unset filled in.
 
     Attributes
     ----------
-    depth :
-        Depth below the topography in metres.
+    level :
+        Metres below the topography, or below sea level if the sections set
+        ``elevation``.
     std :
         Standard deviation of the fractional perturbation.
     correlation_lengths :
         Correlation lengths along ``x``, ``y`` and ``z`` in metres.
     """
 
-    depth: float
+    level: float
     std: float
     correlation_lengths: tuple[float, float, float]
 
@@ -88,7 +124,8 @@ class VonKarmanConfig(LayerConfig):
     *sections* change them with the depth below the topography.  Each
     section's values apply at its ``depth`` and vary linearly to the next
     section's.  Below the last section its values stay.  A step is two
-    sections a metre apart.  See
+    sections a metre apart.  Sections may instead set an ``elevation``, and
+    then the top-level values hold at sea level and above.  See
     :class:`~nzcvm.layers.von_karman.VonKarmanLayer` for how the field
     changes its spectrum with depth.
 
@@ -129,11 +166,17 @@ class VonKarmanConfig(LayerConfig):
         Coordinate the field varies with vertically.  ``"elevation"`` fixes
         the field in space; ``"depth"`` (below the topography) bends it to
         follow the terrain, so every point at one depth samples the same
-        horizontal slice of the field.  The *sections* use the depth either
-        way.
+        horizontal slice of the field.  It doesn't affect the *sections*,
+        which each say whether they use the depth or the elevation.
     sections :
-        Deeper :class:`Section` s, in strictly increasing ``depth``.  None
-        keeps the surface's parameters at every depth.
+        Deeper :class:`Section` s, in strictly increasing ``depth`` or, if
+        they all set it instead, ``elevation``.  None keeps the surface's
+        parameters at every depth.
+    max_depth :
+        Depth below the topography, in metres, at and below which the layer
+        leaves the values alone and skips the cost of the field.  The
+        perturbation stops there at its full ``std``, so use *sections* to
+        weaken it first.  ``None`` perturbs every depth.
 
     Examples
     --------
@@ -182,8 +225,14 @@ class VonKarmanConfig(LayerConfig):
         default_factory=lambda: [Component.VP, Component.VS, Component.RHO]
     )
     vertical: Vertical = Vertical.ELEVATION
-    sections: Annotated[list[Section], _increasing_depths] = field(default_factory=list)
+    sections: Annotated[list[Section], _ordered_sections] = field(default_factory=list)
+    max_depth: PositiveFloat | None = None
     type: str = "von_karman"
+
+    @property
+    def section_vertical(self) -> Vertical:
+        """The coordinate the knots' levels are in, the depth by default."""
+        return self.sections[0].vertical if self.sections else Vertical.DEPTH
 
     def knots(self) -> list[Knot]:
         """The surface and each section, with unset values carried down.
@@ -191,7 +240,7 @@ class VonKarmanConfig(LayerConfig):
         Returns
         -------
         list[Knot]
-            The surface at depth 0, then a knot for each section.
+            The top-level values at level 0, then a knot for each section.
         """
         std, horizontal = self.std, self.correlation_length
         # The vertical length follows the horizontal one until a knot sets it.
@@ -205,5 +254,5 @@ class VonKarmanConfig(LayerConfig):
             if section.vertical_correlation_length is not None:
                 vertical = section.vertical_correlation_length
             lengths = (horizontal, horizontal, vertical or horizontal)
-            found.append(Knot(section.depth, std, lengths))
+            found.append(Knot(section.level, std, lengths))
         return found

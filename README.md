@@ -479,8 +479,17 @@ sections = [
 ]
 ```
 
-The sections use the depth below the topography whatever `vertical` is. A
-section's `std` scales the field. Its correlation lengths reweight the same
+A section can set an `elevation` in place of its `depth`: metres below sea
+level, positive down like `z`. All the sections must use the same one. With
+elevations, the top-level values hold at sea level and above. Neither depends
+on `vertical`, which only sets how the field itself varies.
+
+Set `max_depth` to leave everything at or below that depth under the
+topography unperturbed. The layer then evaluates the field only above it, and
+skips it altogether for a chunk wholly below. The perturbation stops there at its full
+`std`, so weaken it with `sections` first.
+
+A section's `std` scales the field. Its correlation lengths reweight the same
 modes, each by the ratio of the section's von Karman spectrum to the
 surface's. The sections share their phases, and the long wavelengths
 continue through them. This is the spectral representation of a field whose

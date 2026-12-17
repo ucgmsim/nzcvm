@@ -102,6 +102,12 @@ logger = logging.getLogger(__name__)
 #: anywhere in New Zealand.
 SHORTEST_WAVELENGTH = 0.01
 
+#: The grid coordinate that holds each :class:`Vertical`.
+VERTICAL_COORDINATES = {
+    Vertical.ELEVATION: Coordinate.Z,
+    Vertical.DEPTH: Coordinate.DEPTH,
+}
+
 
 @dataclasses.dataclass(frozen=True)
 class FourierModes:
@@ -277,10 +283,10 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
 
     Each of the config's components becomes ``value * (1 + sigma(d) * f)``,
     with ``f`` from :class:`FourierModes` and ``d`` the depth below the
-    topography.  The field is a function of ``(x, y, z)`` and ``d`` alone:
-    every chunk, grid and model range gets the same field, so it's continuous
-    across chunks and agrees where two grids overlap.  The config's
-    ``vertical`` picks whether the field varies with the elevation (fixed in
+    topography, or below sea level if the sections set ``elevation``.  The
+    field is a function of ``(x, y, z)`` and ``d`` alone: every chunk, grid
+    and model range gets the same field, so it's continuous across chunks and
+    agrees where two grids overlap.  The config's ``vertical`` picks whether the field varies with the elevation (fixed in
     space) or the depth below the topography (following it).
 
     With sections, the modes give one field ``F_j`` per distinct pair of
@@ -296,6 +302,10 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
     at a knot.  ``sigma`` is the linear blend of the knots' ``std``.  Above
     the surface the surface's values hold, and below the last knot its own.
 
+    The layer leaves the values at and below the config's ``max_depth``
+    alone.  It evaluates the field only at the points above, and not at all
+    for a chunk wholly below.
+
     Place a ``clamp`` before this layer in the config to bound the perturbed
     values.
 
@@ -303,8 +313,9 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
     ----------
     field :
         The modes, with a column of amplitudes per distinct pair of lengths.
-    depths :
-        Depth of each knot below the topography in metres, the surface first.
+    levels :
+        Each knot's level in metres, the surface first: its depth below the
+        topography, or below sea level if the sections set ``elevation``.
     stds :
         Each knot's standard deviation.
     columns :
@@ -327,7 +338,7 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             config.min_wavelength,
             sections=lengths[1:],
         )
-        self.depths = np.array([knot.depth for knot in found], dtype=np.float32)
+        self.levels = np.array([knot.level for knot in found], dtype=np.float32)
         self.stds = np.array([knot.std for knot in found], dtype=np.float32)
         self.columns = np.array(
             [lengths.index(knot.correlation_lengths) for knot in found]
@@ -338,8 +349,8 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             len(self.field.phases),
             self.field.drawn,
             ", ".join(
-                f"{100.0 * fraction:.1f}% at {depth:g} m"
-                for fraction, depth in zip(kept, self.depths, strict=True)
+                f"{100.0 * fraction:.1f}% at {level:g} m"
+                for fraction, level in zip(kept, self.levels, strict=True)
             ),
         )
 
@@ -348,7 +359,7 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
         x: npt.ArrayLike,
         y: npt.ArrayLike,
         vertical: npt.ArrayLike,
-        depth: npt.ArrayLike,
+        level: npt.ArrayLike,
     ) -> npt.NDArray[np.float32]:
         """The fractional perturbation ``sigma(d) * f`` at each point.
 
@@ -356,8 +367,9 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
         ----------
         x, y, vertical :
             Coordinates the field's phases use, in metres, of one shape.
-        depth :
-            Depth below the topography in metres, of the same shape.
+        level :
+            Depth of each point in metres, below the same surface as
+            :attr:`levels` and of the same shape as *x*.
 
         Returns
         -------
@@ -365,19 +377,19 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             The perturbation at each point, as float32.
         """
         sums = self.field(x, y, vertical)
-        if len(self.depths) == 1:
+        if len(self.levels) == 1:
             return self.stds[0] * sums[..., 0]
-        depth = np.asarray(depth, dtype=np.float32)
+        level = np.asarray(level, dtype=np.float32)
         # The knots either side of each point, the same one above the surface
         # and below the last.
-        upper = np.searchsorted(self.depths, depth, side="right")
+        upper = np.searchsorted(self.levels, level, side="right")
         lower = np.maximum(upper - 1, 0)
-        upper = np.minimum(upper, len(self.depths) - 1)
-        span = self.depths[upper] - self.depths[lower]
+        upper = np.minimum(upper, len(self.levels) - 1)
+        span = self.levels[upper] - self.levels[lower]
         t = np.divide(
-            depth - self.depths[lower],
+            level - self.levels[lower],
             span,
-            out=np.zeros_like(depth),
+            out=np.zeros_like(level),
             where=span > 0,
         )
         sigma = (1 - t) * self.stds[lower] + t * self.stds[upper]
@@ -422,19 +434,29 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             The next layer's qualities, with the config's components scaled.
         """
         qualities = self.next_layer(grid, model_range=model_range)
-        vertical = (
-            Coordinate.Z
-            if self.config.vertical == Vertical.ELEVATION
-            else Coordinate.DEPTH
+        x, y, vertical, level = (
+            grid[coordinate].to_numpy()
+            for coordinate in (
+                Coordinate.X,
+                Coordinate.Y,
+                VERTICAL_COORDINATES[self.config.vertical],
+                VERTICAL_COORDINATES[self.config.section_vertical],
+            )
         )
-        perturbation = self.perturbation(
-            grid[Coordinate.X].to_numpy(),
-            grid[Coordinate.Y].to_numpy(),
-            grid[vertical].to_numpy(),
-            grid[Coordinate.DEPTH].to_numpy(),
-        )
+        max_depth = self.config.max_depth
+        if max_depth is None:
+            factor = 1.0 + self.perturbation(x, y, vertical, level)
+        else:
+            above = grid[Coordinate.DEPTH].to_numpy() < max_depth
+            if not above.any():
+                logger.debug("Chunk below max_depth, skipping the perturbation.")
+                return qualities
+            factor = np.ones(above.shape, dtype=np.float32)
+            factor[above] += self.perturbation(
+                x[above], y[above], vertical[above], level[above]
+            )
         # No coordinates, so the factor can't conflict with the qualities'.
-        factor = xr.DataArray(1.0 + perturbation, dims=grid[Coordinate.X].dims)
+        factor = xr.DataArray(factor, dims=grid[Coordinate.X].dims)
         for component in self.config.components:
             qualities[component] = qualities[component] * factor
         return qualities
