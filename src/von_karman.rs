@@ -22,12 +22,13 @@
 //! branches and doesn't vectorise. It took 18 ns a term, against 2.5 ns for [`cos`]
 //! (`benches/model_bench.rs`), which reduces with a split `2 pi` and a rounding that
 //! needs no instruction beyond SSE2, so the inner loop over a block of points
-//! vectorises.
+//! vectorises. ndarray's own `.cos()` maps `f64::cos`, and is as slow.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, azip};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, azip, s};
 
-/// Points evaluated together. Their coordinates and sums, `4 * 8` bytes each, stay
-/// in L1 while every mode passes over them.
+/// Points evaluated together. Their coordinates and sums, `4 * 8` bytes each, stay in L1
+/// while every mode passes over them. Without blocks a large chunk's sums stream from
+/// memory once a mode, which took about 2.5 times as long with eight threads.
 const BLOCK: usize = 512;
 
 /// `2 pi` as the nearest `f64`, and the remainder `2 pi - TAU_HI`.
@@ -87,6 +88,15 @@ pub struct Mode {
     pub phase: f64,
 }
 
+impl Mode {
+    /// `cos(k . x + phi)` at one point.
+    #[inline(always)]
+    fn cosine(self, x: f64, y: f64, z: f64) -> f64 {
+        let [kx, ky, kz] = self.wavenumber;
+        cos(kx * x + ky * y + kz * z + self.phase)
+    }
+}
+
 /// A phase too large for [`cos`] to reduce: some `|k . x + phi|` may reach
 /// [`MAX_PHASE`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,10 +125,6 @@ fn check_phases(
     y: ArrayView1<f32>,
     z: ArrayView1<f32>,
 ) -> Result<(), PhaseOutOfRange> {
-    assert!(
-        y.len() == x.len() && z.len() == x.len(),
-        "x, y and z must have the same length"
-    );
     let extent = [x, y, z].map(|c| c.fold(0.0f64, |m, &v| m.max(f64::from(v).abs())));
     let bound = modes.iter().fold(0.0f64, |m, mode| {
         let reach: f64 = (0..3).map(|i| mode.wavenumber[i].abs() * extent[i]).sum();
@@ -128,6 +134,31 @@ fn check_phases(
         return Err(PhaseOutOfRange { bound });
     }
     Ok(())
+}
+
+/// The points in blocks of [`BLOCK`], the last one shorter, as `f64`.
+///
+/// Each block is converted once, and not again for every mode.
+///
+/// These are iterators and not [`azip!`] producers: ndarray's `axis_chunks_iter`
+/// isn't one, and `exact_chunks`, which is, drops the last block.
+///
+/// # Panics
+///
+/// If `y` or `z` differ in length from `x`.
+fn blocks<'a>(
+    x: &'a ArrayView1<f32>,
+    y: &'a ArrayView1<f32>,
+    z: &'a ArrayView1<f32>,
+) -> impl Iterator<Item = [Array1<f64>; 3]> + 'a {
+    assert!(
+        y.len() == x.len() && z.len() == x.len(),
+        "x, y and z must have the same length"
+    );
+    x.axis_chunks_iter(Axis(0), BLOCK)
+        .zip(y.axis_chunks_iter(Axis(0), BLOCK))
+        .zip(z.axis_chunks_iter(Axis(0), BLOCK))
+        .map(|((x, y), z)| [x, y, z].map(|c| c.mapv(f64::from)))
 }
 
 /// `sum_n cos(k_n . x_i + phi_n)` at each point `x_i = (x[i], y[i], z[i])`. With no
@@ -152,37 +183,13 @@ pub fn fourier_sums(
     z: ArrayView1<f32>,
 ) -> Result<Array1<f32>, PhaseOutOfRange> {
     check_phases(modes, x, y, z)?;
-    let mut out = Array1::zeros(x.len());
-    let (mut px, mut py, mut pz, mut sums) =
-        ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
-    let blocks = x
-        .axis_chunks_iter(Axis(0), BLOCK)
-        .zip(y.axis_chunks_iter(Axis(0), BLOCK))
-        .zip(z.axis_chunks_iter(Axis(0), BLOCK))
-        .zip(out.axis_chunks_iter_mut(Axis(0), BLOCK));
-    for (((x, y), z), mut out) in blocks {
-        let len = x.len();
-        let (px, py, pz, sums) = (
-            &mut px[..len],
-            &mut py[..len],
-            &mut pz[..len],
-            &mut sums[..len],
-        );
-        azip!((px in &mut *px, py in &mut *py, pz in &mut *pz, &x in &x, &y in &y, &z in &z) {
-            (*px, *py, *pz) = (x.into(), y.into(), z.into());
-        });
-        sums.fill(0.0);
-        for &Mode {
-            wavenumber: [kx, ky, kz],
-            phase,
-        } in modes
-        {
-            azip!((sum in &mut *sums, &x in &*px, &y in &*py, &z in &*pz)
-                *sum += cos(kx * x + ky * y + kz * z + phase));
+    let mut sums = Array1::<f64>::zeros(x.len());
+    for ([x, y, z], mut sums) in blocks(&x, &y, &z).zip(sums.axis_chunks_iter_mut(Axis(0), BLOCK)) {
+        for &mode in modes {
+            azip!((sum in &mut sums, &x in &x, &y in &y, &z in &z) *sum += mode.cosine(x, y, z));
         }
-        azip!((out in &mut out, &sum in &*sums) *out = sum as f32);
     }
-    Ok(out)
+    Ok(sums.mapv(|sum| sum as f32))
 }
 
 /// `sum_n a_nj cos(k_n . x_i + phi_n)` at each point `x_i` for each column `j` of
@@ -215,46 +222,17 @@ pub fn weighted_fourier_sums(
         "amplitudes must have one row per mode"
     );
     check_phases(modes, x, y, z)?;
-    let mut out = Array2::zeros((x.len(), amplitudes.ncols()));
-    let (mut px, mut py, mut pz, mut cosines) =
-        ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
-    let mut sums = vec![[0.0; BLOCK]; amplitudes.ncols()];
-    let blocks = x
-        .axis_chunks_iter(Axis(0), BLOCK)
-        .zip(y.axis_chunks_iter(Axis(0), BLOCK))
-        .zip(z.axis_chunks_iter(Axis(0), BLOCK))
-        .zip(out.axis_chunks_iter_mut(Axis(0), BLOCK));
-    for (((x, y), z), mut out) in blocks {
-        let len = x.len();
-        let (px, py, pz, cosines) = (
-            &mut px[..len],
-            &mut py[..len],
-            &mut pz[..len],
-            &mut cosines[..len],
-        );
-        azip!((px in &mut *px, py in &mut *py, pz in &mut *pz, &x in &x, &y in &y, &z in &z) {
-            (*px, *py, *pz) = (x.into(), y.into(), z.into());
-        });
-        sums.iter_mut().for_each(|sum| sum.fill(0.0));
-        for (
-            &Mode {
-                wavenumber: [kx, ky, kz],
-                phase,
-            },
-            row,
-        ) in modes.iter().zip(amplitudes.rows())
-        {
-            azip!((c in &mut *cosines, &x in &*px, &y in &*py, &z in &*pz)
-                *c = cos(kx * x + ky * y + kz * z + phase));
-            for (sum, &a) in sums.iter_mut().zip(row) {
-                azip!((sum in &mut sum[..len], &c in &*cosines) *sum += a * c);
-            }
-        }
-        for (mut out, sum) in out.axis_iter_mut(Axis(1)).zip(&sums) {
-            azip!((out in &mut out, &sum in &sum[..len]) *out = sum as f32);
+    let mut cosines = Array1::zeros(BLOCK);
+    // One row per column of amplitudes, so each sum is contiguous.
+    let mut sums = Array2::<f64>::zeros((amplitudes.ncols(), x.len()));
+    for ([x, y, z], mut sums) in blocks(&x, &y, &z).zip(sums.axis_chunks_iter_mut(Axis(1), BLOCK)) {
+        let mut cosines = cosines.slice_mut(s![..x.len()]);
+        for (&mode, row) in modes.iter().zip(amplitudes.rows()) {
+            azip!((c in &mut cosines, &x in &x, &y in &y, &z in &z) *c = mode.cosine(x, y, z));
+            azip!((mut sum in sums.rows_mut(), &a in &row) sum.scaled_add(a, &cosines));
         }
     }
-    Ok(out)
+    Ok(sums.t().mapv(|sum| sum as f32))
 }
 
 #[cfg(test)]

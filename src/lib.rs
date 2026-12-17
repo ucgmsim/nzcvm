@@ -699,15 +699,12 @@ mod nzcvm {
         Ok(codes.into_pyarray(py))
     }
 
-    /// Check that *x*, *y* and *z* share a length, and pair *wavenumbers* with
-    /// *phases* as modes.
-    fn fourier_modes(
+    /// Raise ``ValueError`` unless *x*, *y* and *z* share a length.
+    fn check_same_length(
         x: ArrayView1<f32>,
         y: ArrayView1<f32>,
         z: ArrayView1<f32>,
-        wavenumbers: ArrayView2<f64>,
-        phases: ArrayView1<f64>,
-    ) -> PyResult<Vec<Mode>> {
+    ) -> PyResult<()> {
         if y.len() != x.len() || z.len() != x.len() {
             return Err(PyValueError::new_err(format!(
                 "x, y, z must have the same length; got x={}, y={}, z={}",
@@ -716,6 +713,11 @@ mod nzcvm {
                 z.len(),
             )));
         }
+        Ok(())
+    }
+
+    /// Pair *wavenumbers* with *phases* as modes.
+    fn fourier_modes(wavenumbers: ArrayView2<f64>, phases: ArrayView1<f64>) -> PyResult<Vec<Mode>> {
         if wavenumbers.ncols() != 3 || wavenumbers.nrows() != phases.len() {
             return Err(PyValueError::new_err(format!(
                 "wavenumbers must be (N, 3) and phases (N,); got {:?} and {:?}",
@@ -769,7 +771,8 @@ mod nzcvm {
         phases: PyReadonlyArray1<f64>,
     ) -> PyResult<Bound<'py, PyArray1<f32>>> {
         let (x, y, z) = (x.as_array(), y.as_array(), z.as_array());
-        let modes = fourier_modes(x, y, z, wavenumbers.as_array(), phases.as_array())?;
+        check_same_length(x, y, z)?;
+        let modes = fourier_modes(wavenumbers.as_array(), phases.as_array())?;
         let sums = py
             .detach(|| von_karman::fourier_sums(&modes, x, y, z))
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -813,7 +816,8 @@ mod nzcvm {
         amplitudes: PyReadonlyArray2<f64>,
     ) -> PyResult<Bound<'py, PyArray2<f32>>> {
         let (x, y, z) = (x.as_array(), y.as_array(), z.as_array());
-        let modes = fourier_modes(x, y, z, wavenumbers.as_array(), phases.as_array())?;
+        check_same_length(x, y, z)?;
+        let modes = fourier_modes(wavenumbers.as_array(), phases.as_array())?;
         let amplitudes = amplitudes.as_array();
         if amplitudes.nrows() != modes.len() {
             return Err(PyValueError::new_err(format!(
