@@ -190,10 +190,13 @@ fn bench_column_queries(c: &mut Criterion) {
 }
 
 /// `fourier_sums` over a 32³ chunk's worth of points at NZTM-sized
-/// coordinates, with 1024 modes at wavelengths from 100 m to 10 km.
-/// Throughput is in point-modes, so the reported time per element is the
-/// cost of one cosine term. On an i7-9700 this measured 2.5 ns, against
-/// 18 ns with `f64::cos`.
+/// coordinates, with 1024 modes at wavelengths from 100 m to 10 km, and
+/// `weighted_fourier_sums` over the same with four amplitudes a mode, the
+/// sums of a field with four depth sections. Throughput is in point-modes,
+/// so the reported time per element is the cost of one cosine term. On an
+/// i7-9700 the plain sum measured 2.5 ns, against 18 ns with `f64::cos`.
+/// The four weighted sums measured 3.2 ns, against 2.6 ns for the plain sum
+/// in the same run.
 fn bench_fourier_sums(c: &mut Criterion) {
     let mut group = c.benchmark_group("Fourier_Sums");
     group.sample_size(10);
@@ -208,6 +211,7 @@ fn bench_fourier_sums(c: &mut Criterion) {
             }
         })
         .collect();
+    let amplitudes = Array2::from_shape_fn((modes.len(), 4), |_| rng.random_range(0.0..2.0));
     let n = 32 * 32 * 32;
     let mut coordinate = |offset: f32| -> Array1<f32> {
         (0..n)
@@ -219,6 +223,18 @@ fn bench_fourier_sums(c: &mut Criterion) {
     group.bench_function("chunk_32_cubed", |b| {
         b.iter(|| {
             von_karman::fourier_sums(black_box(&modes), x.view(), y.view(), z.view()).unwrap()
+        })
+    });
+    group.bench_function("chunk_32_cubed_4_sections", |b| {
+        b.iter(|| {
+            von_karman::weighted_fourier_sums(
+                black_box(&modes),
+                amplitudes.view(),
+                x.view(),
+                y.view(),
+                z.view(),
+            )
+            .unwrap()
         })
     });
     group.finish();

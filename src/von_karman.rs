@@ -8,6 +8,10 @@
 //! may have drawn more modes than it passes: dropping the short wavelengths
 //! low-passes the field without rescaling the modes it keeps.
 //!
+//! [`weighted_fourier_sums`] gives each mode `J` amplitudes and returns `J` sums,
+//! `sum_n a_nj cos(k_n . x + phi_n)`, from one cosine per point and mode. The layer
+//! blends them into a field whose spectrum changes with depth.
+//!
 //! This is a kernel because the work is `points * modes` cosines, a billion or more
 //! for one chunk. NumPy would build a `points * modes` temporary, or loop over modes
 //! in Python. The phase is in `f64`: a wavenumber of `2 pi / 100 m` at an NZTM
@@ -20,7 +24,7 @@
 //! needs no instruction beyond SSE2, so the inner loop over a block of points
 //! vectorises.
 
-use ndarray::{Array1, ArrayView1, Axis, azip};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, azip, s};
 
 /// Points evaluated together. Their coordinates and sums, `4 * 8` bytes each, stay
 /// in L1 while every mode passes over them.
@@ -103,6 +107,47 @@ impl std::fmt::Display for PhaseOutOfRange {
 
 impl std::error::Error for PhaseOutOfRange {}
 
+/// Raise [`PhaseOutOfRange`] if `sum_axis |k| * max |x| + |phi|`, a bound on every
+/// phase at the points, reaches [`MAX_PHASE`].
+fn check_phases(
+    modes: &[Mode],
+    x: ArrayView1<f32>,
+    y: ArrayView1<f32>,
+    z: ArrayView1<f32>,
+) -> Result<(), PhaseOutOfRange> {
+    assert!(
+        y.len() == x.len() && z.len() == x.len(),
+        "x, y and z must have the same length"
+    );
+    let extent = [x, y, z].map(|c| c.fold(0.0f64, |m, &v| m.max(f64::from(v).abs())));
+    let bound = modes.iter().fold(0.0f64, |m, mode| {
+        let reach: f64 = (0..3).map(|i| mode.wavenumber[i].abs() * extent[i]).sum();
+        m.max(reach + mode.phase.abs())
+    });
+    if bound >= MAX_PHASE {
+        return Err(PhaseOutOfRange { bound });
+    }
+    Ok(())
+}
+
+/// The points of `x`, `y` and `z` in blocks of [`BLOCK`], widened to `f64`, with the
+/// index of each block's first point.
+fn blocks<'a>(
+    x: ArrayView1<'a, f32>,
+    y: ArrayView1<'a, f32>,
+    z: ArrayView1<'a, f32>,
+) -> impl Iterator<Item = (usize, [[f64; BLOCK]; 3], usize)> + 'a {
+    (0..x.len()).step_by(BLOCK).map(move |start| {
+        let block = s![start..x.len().min(start + BLOCK)];
+        let mut points = [[0.0; BLOCK]; 3];
+        for (p, c) in points.iter_mut().zip([x, y, z]) {
+            let c = c.slice(block);
+            azip!((p in &mut p[..c.len()], &c in &c) *p = c.into());
+        }
+        (start, points, x.slice(block).len())
+    })
+}
+
 /// `sum_n cos(k_n . x_i + phi_n)` at each point `x_i = (x[i], y[i], z[i])`. With no
 /// modes it's zero.
 ///
@@ -124,18 +169,7 @@ pub fn fourier_sums(
     y: ArrayView1<f32>,
     z: ArrayView1<f32>,
 ) -> Result<Array1<f32>, PhaseOutOfRange> {
-    assert!(
-        y.len() == x.len() && z.len() == x.len(),
-        "x, y and z must have the same length"
-    );
-    let extent = [x, y, z].map(|c| c.fold(0.0f64, |m, &v| m.max(f64::from(v).abs())));
-    let bound = modes.iter().fold(0.0f64, |m, mode| {
-        let reach: f64 = (0..3).map(|i| mode.wavenumber[i].abs() * extent[i]).sum();
-        m.max(reach + mode.phase.abs())
-    });
-    if bound >= MAX_PHASE {
-        return Err(PhaseOutOfRange { bound });
-    }
+    check_phases(modes, x, y, z)?;
     let mut out = Array1::zeros(x.len());
     let (mut px, mut py, mut pz, mut sums) =
         ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
@@ -169,17 +203,94 @@ pub fn fourier_sums(
     Ok(out)
 }
 
+/// `sum_n a_nj cos(k_n . x_i + phi_n)` at each point `x_i` for each column `j` of
+/// `amplitudes`, as a `(points, J)` array.
+///
+/// The cosine is computed once per point and mode, into a block, and then added
+/// to each of the `J` sums with its amplitude. With one column of ones it's
+/// bitwise [`fourier_sums`], at the cost of the extra pass. Each value depends on
+/// its point and the modes alone, so any split of the points gives bitwise the
+/// same values.
+///
+/// # Errors
+///
+/// [`PhaseOutOfRange`] as for [`fourier_sums`].
+///
+/// # Panics
+///
+/// If `y` or `z` differ in length from `x`, or `amplitudes` has a row count other
+/// than the number of modes.
+pub fn weighted_fourier_sums(
+    modes: &[Mode],
+    amplitudes: ArrayView2<f64>,
+    x: ArrayView1<f32>,
+    y: ArrayView1<f32>,
+    z: ArrayView1<f32>,
+) -> Result<Array2<f32>, PhaseOutOfRange> {
+    assert_eq!(
+        amplitudes.nrows(),
+        modes.len(),
+        "amplitudes must have one row per mode"
+    );
+    check_phases(modes, x, y, z)?;
+    let mut out = Array2::zeros((x.len(), amplitudes.ncols()));
+    let mut cosines = [0.0; BLOCK];
+    let mut sums = vec![[0.0; BLOCK]; amplitudes.ncols()];
+    for (start, [px, py, pz], len) in blocks(x, y, z) {
+        let (px, py, pz, cosines) = (&px[..len], &py[..len], &pz[..len], &mut cosines[..len]);
+        sums.iter_mut().for_each(|sum| sum.fill(0.0));
+        for (
+            &Mode {
+                wavenumber: [kx, ky, kz],
+                phase,
+            },
+            row,
+        ) in modes.iter().zip(amplitudes.rows())
+        {
+            azip!((c in &mut *cosines, &x in px, &y in py, &z in pz)
+                *c = cos(kx * x + ky * y + kz * z + phase));
+            for (sum, &a) in sums.iter_mut().zip(row) {
+                azip!((sum in &mut sum[..len], &c in &*cosines) *sum += a * c);
+            }
+        }
+        for (mut out, sum) in out
+            .slice_mut(s![start..start + len, ..])
+            .axis_iter_mut(Axis(1))
+            .zip(&sums)
+        {
+            azip!((out in &mut out, &sum in &sum[..len]) *out = sum as f32);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
-    use ndarray::{Array1, array};
+    use ndarray::{Array1, Array2, array};
     use proptest::prelude::*;
 
     /// A mode with wavenumbers up to `k` along each axis.
     fn mode(k: f64) -> impl Strategy<Value = Mode> {
         (proptest::array::uniform3(-k..k), 0.0..std::f64::consts::TAU)
             .prop_map(|(wavenumber, phase)| Mode { wavenumber, phase })
+    }
+
+    /// Points along each axis, as the kernels take them.
+    fn axes(points: &[[f32; 3]]) -> [Array1<f32>; 3] {
+        [0, 1, 2].map(|i| points.iter().map(|p| p[i]).collect())
+    }
+
+    /// `J` amplitudes for each of `modes` modes, in `[0, 2)`.
+    fn amplitudes(modes: usize, j: usize) -> impl Strategy<Value = Array2<f64>> {
+        proptest::collection::vec(0.0..2.0f64, modes * j)
+            .prop_map(move |a| Array2::from_shape_vec((modes, j), a).unwrap())
+    }
+
+    fn weighted(modes: &[Mode], amplitudes: &Array2<f64>, points: &[[f32; 3]]) -> Array2<f32> {
+        let [x, y, z] = axes(points);
+        weighted_fourier_sums(modes, amplitudes.view(), x.view(), y.view(), z.view()).unwrap()
     }
 
     fn sum_at(modes: &[Mode], point: [f32; 3]) -> f32 {
@@ -241,15 +352,70 @@ mod tests {
             split in any::<prop::sample::Index>(),
         ) {
             let split = split.index(points.len());
-            let axis = |i: usize, points: &[[f32; 3]]| -> Array1<f32> {
-                points.iter().map(|p| p[i]).collect()
-            };
             let sums = |points: &[[f32; 3]]| {
-                let (x, y, z) = (axis(0, points), axis(1, points), axis(2, points));
+                let [x, y, z] = axes(points);
                 fourier_sums(&modes, x.view(), y.view(), z.view()).unwrap().to_vec()
             };
             let (head, tail) = points.split_at(split);
             prop_assert_eq!(sums(&points), [sums(head), sums(tail)].concat());
+        }
+
+        /// The same holds for every one of several weighted sums.
+        #[test]
+        fn prop_weighted_split_is_bitwise_identical(
+            (modes, amplitudes) in proptest::collection::vec(mode(1e-2), 1..16)
+                .prop_flat_map(|modes| {
+                    let n = modes.len();
+                    (Just(modes), (1..5usize).prop_flat_map(move |j| amplitudes(n, j)))
+                }),
+            points in proptest::collection::vec(
+                proptest::array::uniform3(-1e6f32..1e6), 1..3 * BLOCK,
+            ),
+            split in any::<prop::sample::Index>(),
+        ) {
+            let split = split.index(points.len());
+            let (head, tail) = points.split_at(split);
+            let whole = weighted(&modes, &amplitudes, &points);
+            let parts = ndarray::concatenate(
+                Axis(0),
+                &[weighted(&modes, &amplitudes, head).view(), weighted(&modes, &amplitudes, tail).view()],
+            ).unwrap();
+            prop_assert_eq!(whole, parts);
+        }
+
+        /// One column of ones is the unweighted sum, bit for bit, and a column of
+        /// twos is exactly twice it.
+        #[test]
+        fn prop_unit_amplitudes_are_the_plain_sum(
+            modes in proptest::collection::vec(mode(1e-2), 0..64),
+            points in proptest::collection::vec(
+                proptest::array::uniform3(-1e6f32..1e6), 1..2 * BLOCK,
+            ),
+        ) {
+            let [x, y, z] = axes(&points);
+            let plain = fourier_sums(&modes, x.view(), y.view(), z.view()).unwrap();
+            let mut ones_and_twos = Array2::ones((modes.len(), 2));
+            ones_and_twos.column_mut(1).fill(2.0);
+            let sums = weighted(&modes, &ones_and_twos, &points);
+            prop_assert_eq!(sums.column(0), plain.view());
+            prop_assert_eq!(sums.column(1).to_owned(), plain * 2.0);
+        }
+
+        /// Each mode contributes at most its amplitude in absolute value.
+        #[test]
+        fn prop_weighted_sum_is_bounded(
+            (modes, amplitudes) in proptest::collection::vec(mode(1.0), 1..64)
+                .prop_flat_map(|modes| {
+                    let n = modes.len();
+                    (Just(modes), amplitudes(n, 3))
+                }),
+            point in proptest::array::uniform3(-1e6f32..1e6),
+        ) {
+            let sums = weighted(&modes, &amplitudes, &[point]);
+            for (sum, column) in sums.row(0).iter().zip(amplitudes.columns()) {
+                let bound = column.sum() as f32 * (1.0 + 1e-5) + 1e-5;
+                prop_assert!(sum.abs() <= bound);
+            }
         }
     }
 }
