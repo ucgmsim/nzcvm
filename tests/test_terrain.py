@@ -27,36 +27,16 @@ from nzcvm.coordinates import Coordinate
 from nzcvm.formats.sfile import _solver_z
 from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.terrain import decay_weight, terrain_z_depth
-from nzcvm.models.mesh import surface_mesh
+from tests.conftest import write_surface
 
 _MODEL = Model(
     origin_lon=172.0, origin_lat=-41.0, azimuth=30.0, crs=CRS.from_epsg(2193)
 )
 
 
-def _write_surface(path: Path, z) -> Path:
-    """Write a surface over all of New Zealand with ``z = z(x, y)``, positive down."""
-    n = 200
-    xs = np.linspace(1_000_000.0, 3_000_000.0, n, dtype=np.float32)
-    ys = np.linspace(4_700_000.0, 6_700_000.0, n, dtype=np.float32)
-    xx, yy = np.meshgrid(xs, ys)
-    zz = np.broadcast_to(np.asarray(z(xx, yy), dtype=np.float32), xx.shape).copy()
-    surface_mesh("surface", zz, xs, ys).to_zarr(path, mode="w")
-    return path
-
-
-@pytest.fixture(scope="module")
-def bumpy_surface(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Peaks up to 2500 m above sea level and seafloor down to 1500 m."""
-    return _write_surface(
-        tmp_path_factory.mktemp("surfaces") / "bumpy.zarr",
-        lambda x, y: -500 + 2000 * np.sin(x / 3e3) * np.cos(y / 5e3),
-    )
-
-
 @pytest.fixture(scope="module")
 def deep_seafloor(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return _write_surface(
+    return write_surface(
         tmp_path_factory.mktemp("surfaces") / "deep.zarr", lambda x, y: 1000.0
     )
 

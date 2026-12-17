@@ -21,6 +21,7 @@ from nzcvm.config.velocity_model import VelocityModelConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.grids.grid import Grid, GridSchema
 from nzcvm.layers.core import Layer
+from nzcvm.models.mesh import surface_mesh
 from nzcvm.models.model import ModelTree
 from nzcvm.qualities import Qualities, QualitiesSchema
 from nzcvm.query import ModelRange
@@ -368,3 +369,28 @@ def assert_columns_independent(
         xr.testing.assert_equal(
             layer(grid.isel(column), model_range), result.isel(column)
         )
+
+
+# ---------------------------------------------------------------------------
+# Synthetic topography
+# ---------------------------------------------------------------------------
+
+
+def write_surface(path: Path, z) -> Path:
+    """Write a surface over all of New Zealand with ``z = z(x, y)``, positive down."""
+    n = 200
+    xs = np.linspace(1_000_000.0, 3_000_000.0, n, dtype=np.float32)
+    ys = np.linspace(4_700_000.0, 6_700_000.0, n, dtype=np.float32)
+    xx, yy = np.meshgrid(xs, ys)
+    zz = np.broadcast_to(np.asarray(z(xx, yy), dtype=np.float32), xx.shape).copy()
+    surface_mesh("surface", zz, xs, ys).to_zarr(path, mode="w")
+    return path
+
+
+@pytest.fixture(scope="module")
+def bumpy_surface(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Peaks up to 2500 m above sea level and seafloor down to 1500 m."""
+    return write_surface(
+        tmp_path_factory.mktemp("surfaces") / "bumpy.zarr",
+        lambda x, y: -500 + 2000 * np.sin(x / 3e3) * np.cos(y / 5e3),
+    )

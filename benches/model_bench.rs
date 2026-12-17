@@ -195,7 +195,7 @@ fn bench_column_queries(c: &mut Criterion) {
 /// sums of a field with four depth sections. Throughput is in point-modes,
 /// so the reported time per element is the cost of one cosine term. On an
 /// i7-9700 the plain sum measured 2.5 ns, against 18 ns with `f64::cos`.
-/// The four weighted sums measured 3.2 ns, against 2.6 ns for the plain sum
+/// The four weighted sums measured 2.9 ns, against 2.6 ns for the plain sum
 /// in the same run.
 fn bench_fourier_sums(c: &mut Criterion) {
     let mut group = c.benchmark_group("Fourier_Sums");

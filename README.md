@@ -484,7 +484,7 @@ surface's. The sections share their phases, and the long wavelengths
 continue through them. This is the spectral representation of a field whose
 spectrum evolves with depth (Priestley 1965, Deodatis 1996). Each section with
 its own correlation lengths adds a weighted sum to the kernel but no cosines:
-with four, a term costs about 3.2 nanoseconds against 2.6 for one.
+four cost about a tenth more per point per mode than one.
 
 ### Output formats
 

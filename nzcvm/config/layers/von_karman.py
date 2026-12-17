@@ -2,8 +2,6 @@ import itertools
 from dataclasses import dataclass, field
 from typing import Annotated
 
-from mashumaro.exceptions import InvalidFieldValue
-
 from nzcvm.components import Component
 from nzcvm.config.core import ConfigObject
 from nzcvm.config.validation import (
@@ -46,6 +44,33 @@ class Section(ConfigObject):
     std: PositiveFloat | None = None
     correlation_length: PositiveFloat | None = None
     vertical_correlation_length: PositiveFloat | None = None
+
+
+def _increasing_depths(sections: list[Section]) -> list[Section]:
+    """Raise unless the sections' depths increase strictly."""
+    depths = [section.depth for section in sections]
+    if any(upper >= lower for upper, lower in itertools.pairwise(depths)):
+        raise ValueError(f"Section depths must increase strictly, got {depths}.")
+    return sections
+
+
+@dataclass(frozen=True)
+class Knot:
+    """The perturbation's parameters at one depth, with any unset filled in.
+
+    Attributes
+    ----------
+    depth :
+        Depth below the topography in metres.
+    std :
+        Standard deviation of the fractional perturbation.
+    correlation_lengths :
+        Correlation lengths along ``x``, ``y`` and ``z`` in metres.
+    """
+
+    depth: float
+    std: float
+    correlation_lengths: tuple[float, float, float]
 
 
 @dataclass
@@ -154,17 +179,26 @@ class VonKarmanConfig(LayerConfig):
         default_factory=lambda: [Component.VP, Component.VS, Component.RHO]
     )
     vertical: Vertical = Vertical.ELEVATION
-    sections: list[Section] = field(default_factory=list)
+    sections: Annotated[list[Section], _increasing_depths] = field(default_factory=list)
     type: str = "von_karman"
 
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        depths = [section.depth for section in self.sections]
-        if any(upper >= lower for upper, lower in itertools.pairwise(depths)):
-            raise InvalidFieldValue(
-                field_name="sections",
-                field_type=list[Section],
-                field_value=depths,
-                holder_class=self.__class__,
-                msg=f"Section depths must increase strictly, got {depths}.",
-            )
+    def knots(self) -> list[Knot]:
+        """The surface and each section, with unset values carried down.
+
+        Returns
+        -------
+        list[Knot]
+            The surface at depth 0, then a knot for each section.
+        """
+        std, horizontal = self.std, self.correlation_length
+        vertical = self.vertical_correlation_length or horizontal
+        found = [Knot(0.0, std, (horizontal, horizontal, vertical))]
+        for section in self.sections:
+            if section.std is not None:
+                std = section.std
+            if section.correlation_length is not None:
+                horizontal = section.correlation_length
+            if section.vertical_correlation_length is not None:
+                vertical = section.vertical_correlation_length
+            found.append(Knot(section.depth, std, (horizontal, horizontal, vertical)))
+        return found

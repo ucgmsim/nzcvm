@@ -24,7 +24,7 @@
 //! needs no instruction beyond SSE2, so the inner loop over a block of points
 //! vectorises.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, azip, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, azip};
 
 /// Points evaluated together. Their coordinates and sums, `4 * 8` bytes each, stay
 /// in L1 while every mode passes over them.
@@ -130,24 +130,6 @@ fn check_phases(
     Ok(())
 }
 
-/// The points of `x`, `y` and `z` in blocks of [`BLOCK`], widened to `f64`, with the
-/// index of each block's first point.
-fn blocks<'a>(
-    x: ArrayView1<'a, f32>,
-    y: ArrayView1<'a, f32>,
-    z: ArrayView1<'a, f32>,
-) -> impl Iterator<Item = (usize, [[f64; BLOCK]; 3], usize)> + 'a {
-    (0..x.len()).step_by(BLOCK).map(move |start| {
-        let block = s![start..x.len().min(start + BLOCK)];
-        let mut points = [[0.0; BLOCK]; 3];
-        for (p, c) in points.iter_mut().zip([x, y, z]) {
-            let c = c.slice(block);
-            azip!((p in &mut p[..c.len()], &c in &c) *p = c.into());
-        }
-        (start, points, x.slice(block).len())
-    })
-}
-
 /// `sum_n cos(k_n . x_i + phi_n)` at each point `x_i = (x[i], y[i], z[i])`. With no
 /// modes it's zero.
 ///
@@ -234,10 +216,25 @@ pub fn weighted_fourier_sums(
     );
     check_phases(modes, x, y, z)?;
     let mut out = Array2::zeros((x.len(), amplitudes.ncols()));
-    let mut cosines = [0.0; BLOCK];
+    let (mut px, mut py, mut pz, mut cosines) =
+        ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
     let mut sums = vec![[0.0; BLOCK]; amplitudes.ncols()];
-    for (start, [px, py, pz], len) in blocks(x, y, z) {
-        let (px, py, pz, cosines) = (&px[..len], &py[..len], &pz[..len], &mut cosines[..len]);
+    let blocks = x
+        .axis_chunks_iter(Axis(0), BLOCK)
+        .zip(y.axis_chunks_iter(Axis(0), BLOCK))
+        .zip(z.axis_chunks_iter(Axis(0), BLOCK))
+        .zip(out.axis_chunks_iter_mut(Axis(0), BLOCK));
+    for (((x, y), z), mut out) in blocks {
+        let len = x.len();
+        let (px, py, pz, cosines) = (
+            &mut px[..len],
+            &mut py[..len],
+            &mut pz[..len],
+            &mut cosines[..len],
+        );
+        azip!((px in &mut *px, py in &mut *py, pz in &mut *pz, &x in &x, &y in &y, &z in &z) {
+            (*px, *py, *pz) = (x.into(), y.into(), z.into());
+        });
         sums.iter_mut().for_each(|sum| sum.fill(0.0));
         for (
             &Mode {
@@ -247,17 +244,13 @@ pub fn weighted_fourier_sums(
             row,
         ) in modes.iter().zip(amplitudes.rows())
         {
-            azip!((c in &mut *cosines, &x in px, &y in py, &z in pz)
+            azip!((c in &mut *cosines, &x in &*px, &y in &*py, &z in &*pz)
                 *c = cos(kx * x + ky * y + kz * z + phase));
             for (sum, &a) in sums.iter_mut().zip(row) {
                 azip!((sum in &mut sum[..len], &c in &*cosines) *sum += a * c);
             }
         }
-        for (mut out, sum) in out
-            .slice_mut(s![start..start + len, ..])
-            .axis_iter_mut(Axis(1))
-            .zip(&sums)
-        {
+        for (mut out, sum) in out.axis_iter_mut(Axis(1)).zip(&sums) {
             azip!((out in &mut out, &sum in &sum[..len]) *out = sum as f32);
         }
     }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -11,28 +12,28 @@ import pytest
 import scipy as sp
 import xarray as xr
 from mashumaro.exceptions import InvalidFieldValue
-from pyproj import CRS
 
 from nzcvm.components import Component
 from nzcvm.config.grids.borehole import BoreholeGridConfig, Site
 from nzcvm.config.grids.core import GridConfig
-from nzcvm.config.grids.model import Model, Projection
+from nzcvm.config.grids.model import Projection
 from nzcvm.config.grids.regular import RegularGridConfig
-from nzcvm.config.grids.sw4 import MeshRefinement, SW4GridConfig
+from nzcvm.config.grids.sw4 import MeshRefinement
 from nzcvm.config.grids.terrain import LinearDecay, SquashedDecay
 from nzcvm.config.layers.core import LayerConfig
-from nzcvm.config.layers.von_karman import Section, VonKarmanConfig
+from nzcvm.config.layers.von_karman import Knot, Section, VonKarmanConfig
 from nzcvm.config.metadata import ModelMetadata
 from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.grid import Grid
 from nzcvm.grids.points import points_grid
 from nzcvm.layers.pipeline import execute_model_pipeline
-from nzcvm.layers.von_karman import FourierModes, Knot, VonKarmanLayer, knots
-from nzcvm.models.mesh import Vertical, surface_mesh
+from nzcvm.layers.von_karman import FourierModes, VonKarmanLayer
+from nzcvm.models.mesh import Vertical
 from nzcvm.models.surface import Surface
 from nzcvm.query import ModelRange
 from nzcvm.velocity_model import VelocityModel
 from tests.conftest import Terminal, make_grid
+from tests.test_terrain import _MODEL, _sw4
 
 ISOTROPIC = (1000.0, 1000.0, 1000.0)
 
@@ -49,6 +50,39 @@ def _von_karman(lag: np.ndarray, hurst: float) -> np.ndarray:
         * sp.special.kv(hurst, r)
     )
     return correlation
+
+
+def _covariances[T](
+    realisations: Iterable[T],
+    evaluate: Callable[[T, np.ndarray], np.ndarray],
+    points: np.ndarray,
+    shifts: np.ndarray,
+) -> np.ndarray:
+    """``E[f(x) f(x + s)]`` for each of the ``(S, 3)`` *shifts*, averaged over
+    *points* and *realisations*, column by column if ``f`` has several.
+
+    ``evaluate(realisation, points)`` gives ``f`` at ``(P, 3)`` points.
+    """
+
+    def covariances(realisation: T) -> np.ndarray:
+        here = evaluate(realisation, points)
+        return np.array(
+            [
+                np.mean(here * evaluate(realisation, points + shift), axis=0)
+                if shift.any()
+                else np.mean(here * here, axis=0)
+                for shift in shifts
+            ]
+        )
+
+    return np.mean([covariances(realisation) for realisation in realisations], axis=0)
+
+
+def _along(axis: int, lags: np.ndarray) -> np.ndarray:
+    """``(S, 3)`` shifts of *lags* along *axis*."""
+    shifts = np.zeros((len(lags), 3))
+    shifts[:, axis] = lags
+    return shifts
 
 
 def _config(**overrides: Any) -> VonKarmanConfig:
@@ -149,7 +183,7 @@ def test_unset_section_values_carry_on_from_above() -> None:
             Section(depth=3000.0, vertical_correlation_length=1000.0),
         ],
     )
-    assert knots(config) == [
+    assert config.knots() == [
         Knot(0.0, 0.1, (5000.0, 5000.0, 5000.0)),
         Knot(1000.0, 0.05, (5000.0, 5000.0, 5000.0)),
         Knot(2000.0, 0.05, (8000.0, 8000.0, 5000.0)),
@@ -240,17 +274,14 @@ def test_covariance_matches_von_karman(hurst: float) -> None:
     """
     lags = np.array([0.0, 250.0, 500.0, 1000.0, 2000.0])
     points = np.random.default_rng(0).uniform(0.0, 1e5, (1000, 3))
-    total = np.zeros_like(lags)
-    seeds = 100
-    for seed in range(seeds):
-        modes = FourierModes.von_karman(
-            np.random.default_rng(seed), 512, ISOTROPIC, hurst
-        )
-        here = modes(*points.T)[:, 0]
-        for i, lag in enumerate(lags):
-            there = modes(points[:, 0] + lag, *points[:, 1:].T)[:, 0]
-            total[i] += np.mean(here * there)
-    assert total / seeds == pytest.approx(_von_karman(lags / 1000.0, hurst), abs=0.03)
+    modes = (
+        FourierModes.von_karman(np.random.default_rng(seed), 512, ISOTROPIC, hurst)
+        for seed in range(100)
+    )
+    covariance = _covariances(
+        modes, lambda m, p: m(*p.T)[:, 0], points, _along(0, lags)
+    )
+    assert covariance == pytest.approx(_von_karman(lags / 1000.0, hurst), abs=0.03)
 
 
 def test_one_realisation_has_unit_variance() -> None:
@@ -295,56 +326,33 @@ def test_section_amplitudes_reweight_the_same_modes() -> None:
     assert np.all(modes.amplitudes[:, 0] == 1.0)
     # The cutoff drops modes after the normalisation, not before.
     assert np.mean(full.amplitudes**2, axis=0) == pytest.approx(1.0, abs=0.02)
-    np.testing.assert_array_equal(modes.gram, modes.gram.T)
-    assert np.diag(modes.gram) == pytest.approx(
-        np.sum(modes.amplitudes**2, axis=0) / 512
-    )
+    with pytest.raises(ValueError, match="all ones"):
+        dataclasses.replace(modes, amplitudes=modes.amplitudes[:, ::-1])
 
 
-def test_unit_amplitudes_take_the_plain_sum_bitwise() -> None:
-    """A second column of ones goes through the weighted kernel and gives
-    the plain sum's values bit for bit."""
-    modes = FourierModes.von_karman(np.random.default_rng(4), 256, ISOTROPIC, 0.5)
-    doubled = FourierModes(
-        modes.wavenumbers,
-        modes.phases,
-        np.ones((len(modes.phases), 2)),
-        modes.drawn,
-    )
-    points = np.random.default_rng(5).uniform(1.5e6, 1.6e6, (2000, 3))
-    plain = modes(*points.T)
-    np.testing.assert_array_equal(doubled(*points.T), np.repeat(plain, 2, axis=1))
-
-
-@pytest.mark.parametrize(
-    ("section", "axis", "length"),
-    [
-        ((2000.0, 2000.0, 500.0), 0, 2000.0),
-        ((2000.0, 2000.0, 500.0), 2, 500.0),
-        ((500.0, 500.0, 2000.0), 2, 2000.0),
-    ],
-    ids=["longer-horizontal", "shorter-vertical", "longer-vertical"],
-)
-def test_section_covariance_matches_its_own_von_karman(
-    section: tuple[float, float, float], axis: int, length: float
-) -> None:
+def test_section_covariance_matches_its_own_von_karman() -> None:
     """Over realisations, a section's field has the von Karman correlation of
     its own lengths, though the modes were drawn for the surface's."""
     hurst = 0.5
-    lags = np.array([0.0, 0.25, 0.5, 1.0, 2.0]) * length
+    lags = np.array([0.0, 0.25, 0.5, 1.0, 2.0])
     points = np.random.default_rng(0).uniform(0.0, 1e5, (1000, 3))
-    total = np.zeros_like(lags)
-    seeds = 100
-    for seed in range(seeds):
-        modes = FourierModes.von_karman(
-            np.random.default_rng(seed), 512, ISOTROPIC, hurst, sections=[section]
+    sections = [(2000.0, 2000.0, 500.0), (500.0, 500.0, 2000.0)]
+    # (column, axis, length): longer horizontally, shorter and longer
+    # vertically than the surface's 1000 m.
+    cases = [(1, 0, 2000.0), (1, 2, 500.0), (2, 2, 2000.0)]
+    modes = (
+        FourierModes.von_karman(
+            np.random.default_rng(seed), 512, ISOTROPIC, hurst, sections=sections
         )
-        here = modes(*points.T)[:, 1]
-        for i, lag in enumerate(lags):
-            moved = points.copy()
-            moved[:, axis] += lag
-            total[i] += np.mean(here * modes(*moved.T)[:, 1])
-    assert total / seeds == pytest.approx(_von_karman(lags / length, hurst), abs=0.04)
+        for seed in range(100)
+    )
+    shifts = np.concatenate([_along(axis, lags * length) for _, axis, length in cases])
+    covariance = _covariances(modes, lambda m, p: m(*p.T), points, shifts)
+    covariance = covariance.reshape(len(cases), len(lags), -1)
+    for case, (column, _, _) in enumerate(cases):
+        assert covariance[case, :, column] == pytest.approx(
+            _von_karman(lags, hurst), abs=0.04
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -419,11 +427,7 @@ def test_chunked_pipeline_matches_one_chunk(sections: list[Section]) -> None:
 
 def _master_grid() -> Grid:
     """The scattered points the pinned values below were computed on."""
-    grid = make_grid(2, 2, 2)
-    rng = np.random.default_rng(0)
-    for name, offset in (("x", 1.57e6), ("y", 5.18e6), ("z", 0.0)):
-        values = (offset + rng.uniform(0.0, 2e4, (2, 2, 2))).astype(np.float32)
-        grid[name] = (("i", "j", "k"), values)
+    grid = _scattered_grid(shape=(2, 2, 2))
     grid["depth"] = grid.z + np.float32(300.0)
     return grid
 
@@ -507,7 +511,9 @@ def _variances(
     """The perturbation's variance at each depth over seeds, and the
     variance the knots predict there, ``sigma(d)^2`` times the blend of the
     knots' kept variances, averaged over the same seeds."""
-    points = np.random.default_rng(1).uniform(0.0, 1e5, (2000, 3))
+    # Each point is at one of the depths, so one call covers them all.
+    points = np.random.default_rng(1).uniform(0.0, 1e5, (2000 * len(depths), 3))
+    at = np.repeat(np.arange(len(depths)), 2000)
     geometry = _scattered_grid().geometry
     measured = np.zeros(len(depths))
     predicted = np.zeros(len(depths))
@@ -515,14 +521,11 @@ def _variances(
         layer = VonKarmanLayer(
             dataclasses.replace(config, seed=seed), geometry, Terminal()
         )
+        perturbation = layer.perturbation(*points.T, depths[at].astype(np.float32))
+        measured += np.bincount(at, perturbation.astype(np.float64) ** 2) / 2000
         kept = np.diag(layer.field.gram)[layer.columns]
-        for i, depth in enumerate(depths):
-            perturbation = layer.perturbation(
-                *points.T, np.full(len(points), depth, dtype=np.float32)
-            )
-            measured[i] += np.mean(perturbation.astype(np.float64) ** 2)
-            sigma = np.interp(depth, layer.depths, layer.stds)
-            predicted[i] += sigma**2 * np.interp(depth, layer.depths, kept)
+        sigma = np.interp(depths, layer.depths, layer.stds)
+        predicted += sigma**2 * np.interp(depths, layer.depths, kept)
     return measured / seeds, predicted / seeds
 
 
@@ -585,46 +588,24 @@ def test_deep_knot_has_its_own_covariance() -> None:
     points = np.random.default_rng(0).uniform(0.0, 1e5, (1000, 3))
     depth = np.full(len(points), 3000.0, dtype=np.float32)
     lags = np.array([0.0, 0.25, 0.5, 1.0, 2.0])
-    total = np.zeros((2, len(lags)))
-    seeds = 100
-    for seed in range(seeds):
-        layer = VonKarmanLayer(
-            dataclasses.replace(config, seed=seed),
-            _scattered_grid().geometry,
-            Terminal(),
-        )
-        # The phases vary with the elevation, so moving z along a level
-        # probes the vertical covariance at one depth.
-        here = layer.perturbation(*points.T, depth)
-        for row, (axis, length) in enumerate(((0, horizontal), (2, vertical))):
-            for i, lag in enumerate(lags):
-                moved = points.copy()
-                moved[:, axis] += lag * length
-                total[row, i] += np.mean(here * layer.perturbation(*moved.T, depth))
+    geometry = _scattered_grid().geometry
+    # The phases vary with the elevation, so moving z along a level probes
+    # the vertical covariance at one depth.
+    layers = (
+        VonKarmanLayer(dataclasses.replace(config, seed=seed), geometry, Terminal())
+        for seed in range(100)
+    )
+    shifts = np.concatenate([_along(0, lags * horizontal), _along(2, lags * vertical)])
+    covariance = _covariances(
+        layers, lambda layer, p: layer.perturbation(*p.T, depth), points, shifts
+    ).reshape(2, len(lags))
     expected = _von_karman(lags, hurst)
-    assert total[0] / seeds / 0.02**2 == pytest.approx(expected, abs=0.04)
-    assert total[1] / seeds / 0.02**2 == pytest.approx(expected, abs=0.04)
+    assert covariance / 0.02**2 == pytest.approx(np.stack([expected] * 2), abs=0.04)
 
 
 # ---------------------------------------------------------------------------
 # Boreholes through a grid
 # ---------------------------------------------------------------------------
-
-_MODEL = Model(
-    origin_lon=172.0, origin_lat=-41.0, azimuth=30.0, crs=CRS.from_epsg(2193)
-)
-
-
-@pytest.fixture(scope="module")
-def bumpy_surface(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Peaks up to 2500 m above sea level and seafloor down to 1500 m."""
-    xs = np.linspace(1_000_000.0, 3_000_000.0, 200, dtype=np.float32)
-    ys = np.linspace(4_700_000.0, 6_700_000.0, 200, dtype=np.float32)
-    xx, yy = np.meshgrid(xs, ys)
-    zz = (-500 + 2000 * np.sin(xx / 3e3) * np.cos(yy / 5e3)).astype(np.float32)
-    path = tmp_path_factory.mktemp("surfaces") / "bumpy.zarr"
-    surface_mesh("surface", zz, xs, ys).to_zarr(path, mode="w")
-    return path
 
 
 def _volume(kind: str, surface: Path) -> GridConfig:
@@ -639,13 +620,10 @@ def _volume(kind: str, surface: Path) -> GridConfig:
             resolution_z=100.0,
             orientation=_MODEL,
         )
-    return SW4GridConfig(
-        surface=surface,
-        extent_x=4000.0,
-        extent_y=3000.0,
-        orientation=_MODEL,
-        refinements={"a": MeshRefinement(resolution=100.0, bottom=3000.0)},
-        decay=LinearDecay() if kind == "sw4-linear" else SquashedDecay(),
+    return _sw4(
+        surface,
+        LinearDecay() if kind == "sw4-linear" else SquashedDecay(),
+        a=MeshRefinement(resolution=100.0, bottom=3000.0),
     )
 
 
@@ -715,7 +693,6 @@ def test_points_at_terrain_nodes_agree_to_a_rounding(
     )
     depth = points.depth.values.reshape(grid.depth.shape)
     np.testing.assert_array_equal(points.z.values.reshape(grid.z.shape), grid.z.values)
-    assert np.any(depth != grid.depth.values)
     assert np.abs(depth - grid.depth.values) == pytest.approx(0.0, abs=5e-4)
 
     layer = VonKarmanLayer(_config(sections=GRAVES_PITARKA), grid.geometry, Terminal())

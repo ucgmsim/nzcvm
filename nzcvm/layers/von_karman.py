@@ -68,6 +68,7 @@ of the Seismological Society of America* 106(5), 2136-2153.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Self
@@ -223,7 +224,12 @@ class FourierModes:
         kept = np.linalg.norm(wavenumbers, axis=1) <= 2.0 * np.pi / shortest
         return cls(wavenumbers[kept], phases[kept], amplitudes[kept], drawn)
 
-    @property
+    def __post_init__(self) -> None:
+        # The J = 1 path takes the plain sum for the first field, so it must be.
+        if not np.all(self.amplitudes[:, 0] == 1.0):
+            raise ValueError("The first column of amplitudes must be all ones.")
+
+    @functools.cached_property
     def gram(self) -> npt.NDArray[np.float64]:
         """``(J, J)`` covariances of the fields over realisations.
 
@@ -265,56 +271,6 @@ class FourierModes:
         return (np.float32(np.sqrt(2.0 / self.drawn)) * sums).reshape(shape)
 
 
-@dataclasses.dataclass(frozen=True)
-class Knot:
-    """The perturbation's parameters at one depth, with any unset filled in.
-
-    Attributes
-    ----------
-    depth :
-        Depth below the topography in metres.
-    std :
-        Standard deviation of the fractional perturbation.
-    correlation_lengths :
-        Correlation lengths along ``x``, ``y`` and ``z`` in metres.
-    """
-
-    depth: float
-    std: float
-    correlation_lengths: tuple[float, float, float]
-
-
-def knots(config: VonKarmanConfig) -> list[Knot]:
-    """The surface and each of *config*'s sections, as knots.
-
-    A section's unset values carry on from the knot above it.
-
-    Parameters
-    ----------
-    config :
-        The layer's config.
-
-    Returns
-    -------
-    list[Knot]
-        The surface at depth 0, then a knot for each section.
-    """
-    horizontal = config.correlation_length
-    vertical = config.vertical_correlation_length or horizontal
-    found = [Knot(0.0, config.std, (horizontal, horizontal, vertical))]
-    for section in config.sections:
-        horizontal = section.correlation_length or horizontal
-        vertical = section.vertical_correlation_length or vertical
-        found.append(
-            Knot(
-                section.depth,
-                section.std or found[-1].std,
-                (horizontal, horizontal, vertical),
-            )
-        )
-    return found
-
-
 class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
     """Scale components by a von Karman random field.
 
@@ -347,7 +303,7 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
         self, config: VonKarmanConfig, geometry: Geometry, next_layer: Layer
     ) -> None:
         super().__init__(config, geometry, next_layer)
-        found = knots(config)
+        found = config.knots()
         # One field per distinct pair of lengths: a section that changes only
         # the std reuses the field above it.
         lengths = list(dict.fromkeys(knot.correlation_lengths for knot in found))
@@ -397,6 +353,8 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             The perturbation at each point, as float32.
         """
         sums = self.field(x, y, vertical)
+        if len(self.depths) == 1:
+            return self.stds[0] * sums[..., 0]
         depth = np.asarray(depth, dtype=np.float32)
         # The knots either side of each point, the same one above the surface
         # and below the last.
@@ -410,6 +368,10 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
             out=np.zeros_like(depth),
             where=span > 0,
         )
+        sigma = (1 - t) * self.stds[lower] + t * self.stds[upper]
+        if sums.shape[-1] == 1:
+            # Sections that change only the std share the one field.
+            return sigma * sums[..., 0]
 
         top, bottom = self.columns[lower], self.columns[upper]
         top_sum, bottom_sum = (
@@ -426,8 +388,6 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
         scale = np.sqrt(
             np.divide(blended, mixed, out=np.ones_like(mixed), where=(top != bottom))
         ).astype(np.float32)
-
-        sigma = (1 - t) * self.stds[lower] + t * self.stds[upper]
         return sigma * (scale * field)
 
     def __call__(
