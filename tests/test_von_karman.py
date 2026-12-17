@@ -171,24 +171,58 @@ def test_sections_parse_from_toml_table() -> None:
     ]
 
 
-def test_unset_section_values_carry_on_from_above() -> None:
-    """The surface's vertical length defaults to its horizontal one; a
-    section's carries on from the knot above, whatever it sets horizontally."""
+@pytest.mark.parametrize(
+    ("vertical", "sections", "expected"),
+    [
+        (
+            None,
+            [Section(depth=1000.0, std=0.05)],
+            [(5000.0, 5000.0, 5000.0)],
+        ),
+        (
+            None,
+            [Section(depth=1000.0, correlation_length=10000.0)],
+            [(10000.0, 10000.0, 10000.0)],
+        ),
+        (
+            None,
+            [
+                Section(depth=1000.0, vertical_correlation_length=1000.0),
+                Section(depth=2000.0, correlation_length=8000.0),
+            ],
+            [(5000.0, 5000.0, 1000.0), (8000.0, 8000.0, 1000.0)],
+        ),
+        (
+            1000.0,
+            [Section(depth=1000.0, correlation_length=10000.0)],
+            [(10000.0, 10000.0, 1000.0)],
+        ),
+    ],
+    ids=[
+        "std-only",
+        "isotropic-stays-isotropic",
+        "set-vertical-carries-on",
+        "surface-vertical-carries-on",
+    ],
+)
+def test_unset_section_values_carry_on_from_above(
+    vertical: float | None,
+    sections: list[Section],
+    expected: list[tuple[float, float, float]],
+) -> None:
+    """Unset values carry on from the knot above, except the vertical length,
+    which follows the horizontal one until some knot sets it."""
     config = _config(
         std=0.1,
         correlation_length=5000.0,
-        sections=[
-            Section(depth=1000.0, std=0.05),
-            Section(depth=2000.0, correlation_length=8000.0),
-            Section(depth=3000.0, vertical_correlation_length=1000.0),
-        ],
+        vertical_correlation_length=vertical,
+        sections=sections,
     )
-    assert config.knots() == [
-        Knot(0.0, 0.1, (5000.0, 5000.0, 5000.0)),
-        Knot(1000.0, 0.05, (5000.0, 5000.0, 5000.0)),
-        Knot(2000.0, 0.05, (8000.0, 8000.0, 5000.0)),
-        Knot(3000.0, 0.05, (8000.0, 8000.0, 1000.0)),
-    ]
+    knots = config.knots()
+    surface = (5000.0, 5000.0, vertical or 5000.0)
+    assert knots[0] == Knot(0.0, 0.1, surface)
+    assert [knot.correlation_lengths for knot in knots[1:]] == expected
+    assert knots[1].std == (sections[0].std or 0.1)
 
 
 @pytest.mark.parametrize(

@@ -453,10 +453,12 @@ with the depth below the topography instead, so it follows the terrain. The cost
 
 The top-level `std` and correlation lengths hold at the surface. Add
 `sections` to change them with the depth below the topography, as
-Graves & Pitarka (2016) do, since lithostatic pressure smooths the crust
-with depth. Each section holds at its `depth`, the values vary linearly from
+Graves & Pitarka (2016) do, since increasing lithostatic pressure reduces
+the amplitude of the heterogeneities. Each section holds at its `depth`, the values vary linearly from
 one to the next, and the last holds below. A section's unset values carry on
-from the one above, so a step is two sections a metre apart. Their Table 2:
+from the one above, so a step is two sections a metre apart. The vertical
+length follows the horizontal one until some knot sets it, so an isotropic
+field stays isotropic. Their Table 2:
 
 ```toml
 [[layers]]

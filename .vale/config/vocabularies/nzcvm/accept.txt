@@ -88,6 +88,7 @@ GDAL
 von
 Karman
 [Ll]ithostatic
+[Hh]eterogeneit(y|ies)
 [Rr]eweight
 
 # Authors and places

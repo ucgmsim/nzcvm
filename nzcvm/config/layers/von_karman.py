@@ -35,9 +35,10 @@ class Section(ConfigObject):
     correlation_length :
         Horizontal correlation length at *depth*, in metres.
     vertical_correlation_length :
-        Vertical correlation length at *depth*, in metres.  It carries on
-        from above like the others, not from this section's
-        *correlation_length*.
+        Vertical correlation length at *depth*, in metres.  Until the surface
+        or a section sets one, it follows the horizontal length, so an
+        isotropic field stays isotropic.  Once one is set, it carries on
+        from above like the others.
     """
 
     depth: PositiveFloat
@@ -108,7 +109,9 @@ class VonKarmanConfig(LayerConfig):
         spectrum falls as ``k^-(2H + 3)``.
     vertical_correlation_length :
         Vertical correlation length at the surface, in metres.  Defaults
-        to *correlation_length*, an isotropic field.
+        to *correlation_length*, an isotropic field, and while unset here and
+        in the sections above, a section's vertical length follows its
+        horizontal one.
     min_wavelength :
         Drop the modes shorter than this many metres, typically about two grid
         spacings, beyond which a grid aliases them.  The modes it keeps don't
@@ -191,8 +194,9 @@ class VonKarmanConfig(LayerConfig):
             The surface at depth 0, then a knot for each section.
         """
         std, horizontal = self.std, self.correlation_length
-        vertical = self.vertical_correlation_length or horizontal
-        found = [Knot(0.0, std, (horizontal, horizontal, vertical))]
+        # The vertical length follows the horizontal one until a knot sets it.
+        vertical = self.vertical_correlation_length
+        found = [Knot(0.0, std, (horizontal, horizontal, vertical or horizontal))]
         for section in self.sections:
             if section.std is not None:
                 std = section.std
@@ -200,5 +204,6 @@ class VonKarmanConfig(LayerConfig):
                 horizontal = section.correlation_length
             if section.vertical_correlation_length is not None:
                 vertical = section.vertical_correlation_length
-            found.append(Knot(section.depth, std, (horizontal, horizontal, vertical)))
+            lengths = (horizontal, horizontal, vertical or horizontal)
+            found.append(Knot(section.depth, std, lengths))
         return found
