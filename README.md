@@ -488,6 +488,8 @@ spectrum evolves with depth (Priestley 1965, Deodatis 1996). Each section with
 its own correlation lengths adds a weighted sum to the kernel but no cosines:
 four cost about a tenth more per point per mode than one.
 
+![Vertical slices of a von Karman perturbation without sections, with std sections and with Graves & Pitarka's sections, above its standard deviation with depth and its spectra at two depths](docs/images/von_karman_sections.png)
+
 ### Output formats
 
 Inferred from the output path, or forced with `--format`.
