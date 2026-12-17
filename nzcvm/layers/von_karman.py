@@ -177,7 +177,8 @@ class FourierModes:
             Drop modes with a wavelength shorter than this, in metres.  It also
             drops any mode shorter than :data:`SHORTEST_WAVELENGTH`.
         sections :
-            Correlation lengths of further spectra to weight the modes to.
+            Correlation lengths along ``x``, ``y`` and ``z``, in metres, of
+            further spectra to weight the modes to, one column each.
 
         Returns
         -------
@@ -297,6 +298,17 @@ class VonKarmanLayer(Layer[VonKarmanConfig], config_cls=VonKarmanConfig):
 
     Place a ``clamp`` before this layer in the config to bound the perturbed
     values.
+
+    Attributes
+    ----------
+    field :
+        The modes, with a column of amplitudes per distinct pair of lengths.
+    depths :
+        Depth of each knot below the topography in metres, the surface first.
+    stds :
+        Each knot's standard deviation.
+    columns :
+        Each knot's column of :attr:`FourierModes.amplitudes`.
     """
 
     def __init__(

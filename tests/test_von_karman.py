@@ -471,12 +471,13 @@ def _master_grid() -> Grid:
 def test_no_sections_keeps_the_stationary_field_bitwise(
     overrides: dict, expected: list[float]
 ) -> None:
-    """Factors computed before the depth sections existed, pinned bit for bit."""
+    """Factors computed on master at b2a03c0, before the depth sections,
+    pinned bit for bit."""
     grid = _master_grid()
     layer = VonKarmanLayer(_config(**overrides), grid.geometry, Terminal())
     factor = layer(grid).vs / Terminal()(grid).vs
     np.testing.assert_array_equal(
-        factor.values.ravel(), np.array(expected, dtype=np.float32)
+        factor.to_numpy().ravel(), np.array(expected, dtype=np.float32)
     )
 
 
@@ -628,7 +629,7 @@ def _volume(kind: str, surface: Path) -> GridConfig:
 
 
 def _perturbation(layer: VonKarmanLayer, grid: Grid) -> np.ndarray:
-    return (layer(grid).vs / Terminal()(grid).vs).values
+    return (layer(grid).vs / Terminal()(grid).vs).to_numpy()
 
 
 @pytest.mark.parametrize("vertical", list(Vertical))
@@ -653,7 +654,9 @@ def test_borehole_matches_the_grid_it_passes_through_bitwise(
     levels = min(column.sizes["k"], borehole.sizes["k"])
     column, borehole = column.isel(k=slice(levels)), borehole.isel(k=slice(levels))
     for name in ("x", "y", "z", "depth"):
-        np.testing.assert_array_equal(borehole[name].values, column[name].values)
+        np.testing.assert_array_equal(
+            borehole[name].to_numpy(), column[name].to_numpy()
+        )
 
     config = _config(
         std=0.1,
@@ -685,19 +688,19 @@ def test_points_at_terrain_nodes_agree_to_a_rounding(
         iter(build_grids_from_config(_volume(kind, bumpy_surface)).values())
     ).compute()
     points = points_grid(
-        grid.x.values,
-        grid.y.values,
-        grid.z.values,
+        grid.x.to_numpy(),
+        grid.y.to_numpy(),
+        grid.z.to_numpy(),
         Surface.load(bumpy_surface),
         Projection(crs=_MODEL.crs),
     )
-    depth = points.depth.values.reshape(grid.depth.shape)
-    np.testing.assert_array_equal(points.z.values.reshape(grid.z.shape), grid.z.values)
-    assert np.abs(depth - grid.depth.values) == pytest.approx(0.0, abs=5e-4)
+    depth = points.depth.to_numpy().reshape(grid.depth.shape)
+    np.testing.assert_array_equal(
+        points.z.to_numpy().reshape(grid.z.shape), grid.z.to_numpy()
+    )
+    assert np.abs(depth - grid.depth.to_numpy()) == pytest.approx(0.0, abs=5e-4)
 
     layer = VonKarmanLayer(_config(sections=GRAVES_PITARKA), grid.geometry, Terminal())
-    np.testing.assert_allclose(
-        _perturbation(layer, points).reshape(grid.depth.shape),
-        _perturbation(layer, grid),
-        rtol=1e-6,
+    assert _perturbation(layer, points).reshape(grid.depth.shape) == pytest.approx(
+        _perturbation(layer, grid), rel=1e-6
     )
