@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -10,15 +11,25 @@ import pytest
 import scipy as sp
 import xarray as xr
 from mashumaro.exceptions import InvalidFieldValue
+from pyproj import CRS
 
 from nzcvm.components import Component
+from nzcvm.config.grids.borehole import BoreholeGridConfig, Site
+from nzcvm.config.grids.core import GridConfig
+from nzcvm.config.grids.model import Model, Projection
+from nzcvm.config.grids.regular import RegularGridConfig
+from nzcvm.config.grids.sw4 import MeshRefinement, SW4GridConfig
+from nzcvm.config.grids.terrain import LinearDecay, SquashedDecay
 from nzcvm.config.layers.core import LayerConfig
 from nzcvm.config.layers.von_karman import Section, VonKarmanConfig
 from nzcvm.config.metadata import ModelMetadata
+from nzcvm.grids.builder import build_grids_from_config
 from nzcvm.grids.grid import Grid
+from nzcvm.grids.points import points_grid
 from nzcvm.layers.pipeline import execute_model_pipeline
 from nzcvm.layers.von_karman import FourierModes, Knot, VonKarmanLayer, knots
-from nzcvm.models.mesh import Vertical
+from nzcvm.models.mesh import Vertical, surface_mesh
+from nzcvm.models.surface import Surface
 from nzcvm.query import ModelRange
 from nzcvm.velocity_model import VelocityModel
 from tests.conftest import Terminal, make_grid
@@ -593,3 +604,123 @@ def test_deep_knot_has_its_own_covariance() -> None:
     expected = _von_karman(lags, hurst)
     assert total[0] / seeds / 0.02**2 == pytest.approx(expected, abs=0.04)
     assert total[1] / seeds / 0.02**2 == pytest.approx(expected, abs=0.04)
+
+
+# ---------------------------------------------------------------------------
+# Boreholes through a grid
+# ---------------------------------------------------------------------------
+
+_MODEL = Model(
+    origin_lon=172.0, origin_lat=-41.0, azimuth=30.0, crs=CRS.from_epsg(2193)
+)
+
+
+@pytest.fixture(scope="module")
+def bumpy_surface(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Peaks up to 2500 m above sea level and seafloor down to 1500 m."""
+    xs = np.linspace(1_000_000.0, 3_000_000.0, 200, dtype=np.float32)
+    ys = np.linspace(4_700_000.0, 6_700_000.0, 200, dtype=np.float32)
+    xx, yy = np.meshgrid(xs, ys)
+    zz = (-500 + 2000 * np.sin(xx / 3e3) * np.cos(yy / 5e3)).astype(np.float32)
+    path = tmp_path_factory.mktemp("surfaces") / "bumpy.zarr"
+    surface_mesh("surface", zz, xs, ys).to_zarr(path, mode="w")
+    return path
+
+
+def _volume(kind: str, surface: Path) -> GridConfig:
+    if kind == "regular":
+        return RegularGridConfig(
+            surface=surface,
+            extent_x=4000.0,
+            extent_y=3000.0,
+            thickness=3000.0,
+            resolution_x=100.0,
+            resolution_y=100.0,
+            resolution_z=100.0,
+            orientation=_MODEL,
+        )
+    return SW4GridConfig(
+        surface=surface,
+        extent_x=4000.0,
+        extent_y=3000.0,
+        orientation=_MODEL,
+        refinements={"a": MeshRefinement(resolution=100.0, bottom=3000.0)},
+        decay=LinearDecay() if kind == "sw4-linear" else SquashedDecay(),
+    )
+
+
+def _perturbation(layer: VonKarmanLayer, grid: Grid) -> np.ndarray:
+    return (layer(grid).vs / Terminal()(grid).vs).values
+
+
+@pytest.mark.parametrize("vertical", list(Vertical))
+@pytest.mark.parametrize("kind", ["regular", "sw4-squashed"])
+def test_borehole_matches_the_grid_it_passes_through_bitwise(
+    bumpy_surface: Path, kind: str, vertical: Vertical
+) -> None:
+    """A borehole through a node of a grid whose levels follow the topography
+    gets that column's x, y, z and depth exactly, and so the same factors."""
+    grid = next(iter(build_grids_from_config(_volume(kind, bumpy_surface)).values()))
+    column = grid.compute().isel(i=[7], j=[11])
+    lon, lat = _MODEL.to_wgs84.transform(column.x.item(0), column.y.item(0))
+    borehole = build_grids_from_config(
+        BoreholeGridConfig(
+            surface=bumpy_surface,
+            sites=[Site(longitude=lon, latitude=lat)],
+            depth=3000.0,
+            resolution_z=100.0,
+            projection=Projection(crs=_MODEL.crs),
+        )
+    )["boreholes"].compute()
+    levels = min(column.sizes["k"], borehole.sizes["k"])
+    column, borehole = column.isel(k=slice(levels)), borehole.isel(k=slice(levels))
+    for name in ("x", "y", "z", "depth"):
+        np.testing.assert_array_equal(borehole[name].values, column[name].values)
+
+    config = _config(
+        std=0.1,
+        correlation_length=5000.0,
+        vertical_correlation_length=1000.0,
+        vertical=vertical,
+        sections=[
+            Section(depth=1000.0, std=0.05),
+            Section(depth=2000.0, correlation_length=10000.0),
+        ],
+    )
+    layer = VonKarmanLayer(config, grid.geometry, Terminal())
+    np.testing.assert_array_equal(
+        _perturbation(layer, borehole), _perturbation(layer, column)
+    )
+
+
+@pytest.mark.parametrize("kind", ["sw4-squashed", "sw4-linear"])
+def test_points_at_terrain_nodes_agree_to_a_rounding(
+    bumpy_surface: Path, kind: str
+) -> None:
+    """Points placed at a terrain grid's nodes get its x, y and z exactly,
+    but their depth is ``z - S`` where the grid's is ``A + (B S - S)``: the
+    two round differently, by an ulp or two of the depth.  With the phases
+    in elevation the depth only places the point between knots, and the
+    factors differ by at most an ulp.  (With ``vertical = "depth"`` the
+    ulp moves the phases too, sections or not.)"""
+    grid = next(
+        iter(build_grids_from_config(_volume(kind, bumpy_surface)).values())
+    ).compute()
+    points = points_grid(
+        grid.x.values,
+        grid.y.values,
+        grid.z.values,
+        Surface.load(bumpy_surface),
+        Projection(crs=_MODEL.crs),
+    )
+    depth = points.depth.values.reshape(grid.depth.shape)
+    np.testing.assert_array_equal(points.z.values.reshape(grid.z.shape), grid.z.values)
+    assert np.any(depth != grid.depth.values)
+    assert np.abs(depth - grid.depth.values) == pytest.approx(0.0, abs=5e-4)
+
+    layer = VonKarmanLayer(_config(sections=GRAVES_PITARKA), grid.geometry, Terminal())
+    np.testing.assert_allclose(
+        _perturbation(layer, points).reshape(grid.depth.shape),
+        _perturbation(layer, grid),
+        rtol=1e-6,
+    )
