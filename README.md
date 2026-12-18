@@ -451,6 +451,54 @@ elevation, so it's fixed in space. Set `vertical = "depth"` to make it vary
 with the depth below the topography instead, so it follows the terrain. The cost is linear in `modes` (default 1024), about
 3 nanoseconds per point per mode on one core.
 
+The top-level `std` and correlation lengths hold at the surface. Add
+`sections` to change them with the depth below the topography, as
+Graves & Pitarka (2016) do, since increasing lithostatic pressure reduces
+the amplitude of the heterogeneities. Each section holds at its `depth`, the values vary linearly from
+one to the next, and the last holds below. A section's unset values carry on
+from the one above, so a step is two sections a metre apart. The vertical
+length follows the horizontal one until some knot sets it, so an isotropic
+field stays isotropic. Their Table 2:
+
+```toml
+[[layers]]
+type = "von_karman"
+seed = 2026
+std = 0.10                         # 10 % at the surface
+correlation_length = 5000.0
+vertical_correlation_length = 1000.0
+hurst = 0.2
+min_wavelength = 200.0
+sections = [
+    {depth = 2000.0},
+    {depth = 2001.0, std = 0.05},  # 5 % from 2 km
+    {depth = 10000.0},
+    {depth = 10001.0, std = 0.02, correlation_length = 10000.0, vertical_correlation_length = 2000.0},
+    {depth = 16000.0},
+    {depth = 16001.0, std = 0.01},  # 1 % below 16 km
+]
+```
+
+A section can set an `elevation` in place of its `depth`: metres below sea
+level, positive down like `z`. All the sections must use the same one. With
+elevations, the top-level values hold at sea level and above. Neither depends
+on `vertical`, which only sets how the field itself varies.
+
+Set `max_depth` to leave everything at or below that depth under the
+topography unperturbed. The layer then evaluates the field only above it, and
+skips it altogether for a chunk wholly below. The perturbation stops there at its full
+`std`, so weaken it with `sections` first.
+
+A section's `std` scales the field. Its correlation lengths reweight the same
+modes, each by the ratio of the section's von Karman spectrum to the
+surface's. The sections share their phases, and the long wavelengths
+continue through them. This is the spectral representation of a field whose
+spectrum evolves with depth (Priestley 1965, Deodatis 1996). Each section with
+its own correlation lengths adds a weighted sum to the kernel but no cosines:
+four cost about a tenth more per point per mode than one.
+
+![Vertical slices of a von Karman perturbation without sections, with std sections and with Graves & Pitarka's sections, above its standard deviation with depth and its spectra at two depths](docs/images/von_karman_sections.png)
+
 ### Output formats
 
 Inferred from the output path, or forced with `--format`.

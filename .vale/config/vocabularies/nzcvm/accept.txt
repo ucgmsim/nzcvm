@@ -87,13 +87,18 @@ GDAL
 [Pp]latformdirs
 von
 Karman
+[Ll]ithostatic
+[Hh]eterogeneit(y|ies)
+[Rr]eweight
 
 # Authors and places
 Ajala
 Barrientos
 Brocher
+Deodatis
 Madariaga
 Persaud
+Pitarka
 Potin
 Worden
 Smoczyk

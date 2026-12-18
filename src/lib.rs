@@ -35,7 +35,7 @@ mod nzcvm {
     use bvh::aabb::Aabb;
 
     use nalgebra::{Affine3, Matrix4, Point2, Point3, Point4};
-    use ndarray::{Array1, Array2, Axis, array, azip};
+    use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, azip};
     use numpy::{
         IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
         PyReadonlyArray3, PyReadwriteArray2, PyUntypedArrayMethods,
@@ -699,6 +699,43 @@ mod nzcvm {
         Ok(codes.into_pyarray(py))
     }
 
+    /// Raise ``ValueError`` unless *x*, *y* and *z* share a length.
+    fn check_same_length(
+        x: ArrayView1<f32>,
+        y: ArrayView1<f32>,
+        z: ArrayView1<f32>,
+    ) -> PyResult<()> {
+        if y.len() != x.len() || z.len() != x.len() {
+            return Err(PyValueError::new_err(format!(
+                "x, y, z must have the same length; got x={}, y={}, z={}",
+                x.len(),
+                y.len(),
+                z.len(),
+            )));
+        }
+        Ok(())
+    }
+
+    /// Pair *wavenumbers* with *phases* as modes.
+    fn fourier_modes(wavenumbers: ArrayView2<f64>, phases: ArrayView1<f64>) -> PyResult<Vec<Mode>> {
+        if wavenumbers.ncols() != 3 || wavenumbers.nrows() != phases.len() {
+            return Err(PyValueError::new_err(format!(
+                "wavenumbers must be (N, 3) and phases (N,); got {:?} and {:?}",
+                wavenumbers.shape(),
+                phases.shape(),
+            )));
+        }
+        Ok(wavenumbers
+            .rows()
+            .into_iter()
+            .zip(phases)
+            .map(|(k, &phase)| Mode {
+                wavenumber: [k[0], k[1], k[2]],
+                phase,
+            })
+            .collect())
+    }
+
     /// A sum of Fourier modes, ``sum_n cos(k_n . x + phi_n)``, at each point.
     ///
     /// Scaled by ``sqrt(2 / N)``, it's a unit-variance random field. It depends
@@ -734,33 +771,63 @@ mod nzcvm {
         phases: PyReadonlyArray1<f64>,
     ) -> PyResult<Bound<'py, PyArray1<f32>>> {
         let (x, y, z) = (x.as_array(), y.as_array(), z.as_array());
-        if y.len() != x.len() || z.len() != x.len() {
-            return Err(PyValueError::new_err(format!(
-                "x, y, z must have the same length; got x={}, y={}, z={}",
-                x.len(),
-                y.len(),
-                z.len(),
-            )));
-        }
-        let (wavenumbers, phases) = (wavenumbers.as_array(), phases.as_array());
-        if wavenumbers.ncols() != 3 || wavenumbers.nrows() != phases.len() {
-            return Err(PyValueError::new_err(format!(
-                "wavenumbers must be (N, 3) and phases (N,); got {:?} and {:?}",
-                wavenumbers.shape(),
-                phases.shape(),
-            )));
-        }
-        let modes: Vec<Mode> = wavenumbers
-            .rows()
-            .into_iter()
-            .zip(phases)
-            .map(|(k, &phase)| Mode {
-                wavenumber: [k[0], k[1], k[2]],
-                phase,
-            })
-            .collect();
+        check_same_length(x, y, z)?;
+        let modes = fourier_modes(wavenumbers.as_array(), phases.as_array())?;
         let sums = py
             .detach(|| von_karman::fourier_sums(&modes, x, y, z))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(sums.into_pyarray(py))
+    }
+
+    /// Weighted sums of Fourier modes, ``sum_n a_nj cos(k_n . x + phi_n)``, at
+    /// each point for each column ``j`` of *amplitudes*.
+    ///
+    /// Each sum is :func:`fourier_field` with the modes rescaled, from one
+    /// cosine per point and mode. See [`crate::von_karman`].
+    ///
+    /// Parameters
+    /// ----------
+    /// x, y, z :
+    ///     ``(P,)`` float32 coordinates in metres.
+    /// wavenumbers :
+    ///     ``(N, 3)`` float64 wavenumbers in radians per metre.
+    /// phases :
+    ///     ``(N,)`` float64 phases in radians.
+    /// amplitudes :
+    ///     ``(N, J)`` float64 amplitudes, one column per sum.
+    ///
+    /// Returns
+    /// -------
+    /// numpy.ndarray
+    ///     ``(P, J)`` float32 sums.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     As :func:`fourier_field`, or if *amplitudes* hasn't one row per mode.
+    #[pyfunction]
+    pub fn weighted_fourier_field<'py>(
+        py: Python<'py>,
+        x: PyReadonlyArray1<f32>,
+        y: PyReadonlyArray1<f32>,
+        z: PyReadonlyArray1<f32>,
+        wavenumbers: PyReadonlyArray2<f64>,
+        phases: PyReadonlyArray1<f64>,
+        amplitudes: PyReadonlyArray2<f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let (x, y, z) = (x.as_array(), y.as_array(), z.as_array());
+        check_same_length(x, y, z)?;
+        let modes = fourier_modes(wavenumbers.as_array(), phases.as_array())?;
+        let amplitudes = amplitudes.as_array();
+        if amplitudes.nrows() != modes.len() {
+            return Err(PyValueError::new_err(format!(
+                "amplitudes must be (N, J) for N = {} modes; got {:?}",
+                modes.len(),
+                amplitudes.shape(),
+            )));
+        }
+        let sums = py
+            .detach(|| von_karman::weighted_fourier_sums(&modes, amplitudes, x, y, z))
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(sums.into_pyarray(py))
     }
@@ -999,6 +1066,7 @@ mod nzcvm {
         m.add_function(wrap_pyfunction!(blend_many, m)?)?;
         m.add_function(wrap_pyfunction!(morton_encode, m)?)?;
         m.add_function(wrap_pyfunction!(fourier_field, m)?)?;
+        m.add_function(wrap_pyfunction!(weighted_fourier_field, m)?)?;
         m.add_class::<PyStructuredGrid>()?;
         m.add_function(wrap_pyfunction!(structured_grid, m)?)?;
         m.add_function(wrap_pyfunction!(adaptive_tin, m)?)?;
