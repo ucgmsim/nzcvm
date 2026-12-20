@@ -162,10 +162,13 @@ impl StructuredGrid {
         }
         let t = t.clamp(0.0, 1.0);
         let s = s.clamp(0.0, 1.0);
-        let value = (1.0 - t) * (1.0 - s) * self.values[[j, k]]
-            + (1.0 - t) * s * self.values[[j, k + 1]]
-            + t * (1.0 - s) * self.values[[j + 1, k]]
-            + t * s * self.values[[j + 1, k + 1]];
+        // Leave out corners of zero weight, so a NaN (missing) node there
+        // cannot spoil a point on a valid node or edge beside it.
+        let term = |w: f64, v: f64| if w == 0.0 { 0.0 } else { w * v };
+        let value = term((1.0 - t) * (1.0 - s), self.values[[j, k]])
+            + term((1.0 - t) * s, self.values[[j, k + 1]])
+            + term(t * (1.0 - s), self.values[[j + 1, k]])
+            + term(t * s, self.values[[j + 1, k + 1]]);
         (value, outside)
     }
 }
@@ -246,6 +249,30 @@ mod tests {
         let (got, outside) = g.query(-50.0, -50.0, true);
         assert!(outside);
         assert!((got - field(0.0, 0.0)).abs() < 1e-9);
+    }
+
+    /// Nodes and edges beside a NaN node keep their values; points with
+    /// weight on the NaN node stay NaN.
+    #[test]
+    fn test_nan_node_spares_valid_nodes_and_edges() {
+        let x = Array2::from_shape_fn((3, 4), |(_, k)| 100.0 * k as f64);
+        let y = Array2::from_shape_fn((3, 4), |(j, _)| 100.0 * j as f64);
+        let mut values = Array2::from_shape_fn((3, 4), |(j, k)| (j + k) as f64);
+        values[[1, 2]] = f64::NAN;
+        let g = StructuredGrid::new(x, y, values).unwrap();
+        for (px, py) in [(100.0, 100.0), (200.0, 0.0), (150.0, 0.0), (100.0, 0.0)] {
+            let (got, outside) = g.query(px, py, false);
+            assert!(!outside);
+            assert!(
+                (got - (px + py) / 100.0).abs() < 1e-9,
+                "({px}, {py}) gave {got}"
+            );
+        }
+        let (got, outside) = g.query(150.0, -50.0, true);
+        assert!(outside);
+        assert!((got - 1.5).abs() < 1e-9);
+        let (got, _) = g.query(150.0, 50.0, false);
+        assert!(got.is_nan());
     }
 
     /// A cell far from a parallelogram, to check the closed-form inversion

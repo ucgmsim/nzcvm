@@ -381,3 +381,35 @@ def test_tokenizing_reads_no_values(tmp_path, monkeypatch) -> None:
     )
     assert tokenize(surface.transform) == tokenize(surface.transform)
     assert not reads
+
+
+def test_surface_grid_keeps_valid_nodes_beside_a_nan_node() -> None:
+    """SurfaceGrid keeps valid nodes and edges next to a NaN node (#170).
+
+    A corner with zero interpolation weight must not turn the result NaN,
+    while a point with weight on the NaN corner still comes back NaN.
+    """
+    from nzcvm.models.surface import SurfaceGrid
+
+    x, y = np.meshgrid(np.arange(0.0, 400.0, 100.0), np.arange(0.0, 300.0, 100.0))
+    values = (x + y) / 100.0
+    values[1, 2] = np.nan  # node (x=200, y=100) is missing
+    grid = SurfaceGrid(x, y, values)
+
+    px = np.array([100.0, 200.0, 150.0, 100.0])
+    py = np.array([100.0, 0.0, 0.0, 0.0])
+    got, outside = grid(px, py, clamp=False)
+    assert not outside.any()
+    np.testing.assert_allclose(got, (px + py) / 100.0)
+    for qx, qy in zip(px, py):
+        value, _ = grid.query(qx, qy, clamp=False)
+        assert value == pytest.approx((qx + qy) / 100.0)
+
+    # Clamped onto the valid bottom edge, next to the NaN node one row in.
+    value, out = grid.query(150.0, -50.0, clamp=True)
+    assert out
+    assert value == pytest.approx(1.5)
+
+    # Strictly inside a cell with the NaN corner.
+    value, _ = grid.query(150.0, 50.0, clamp=False)
+    assert np.isnan(value)
