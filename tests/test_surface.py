@@ -414,6 +414,7 @@ def test_surface_grid_keeps_valid_nodes_beside_a_nan_node() -> None:
     value, _ = grid.query(150.0, 50.0, clamp=False)
     assert np.isnan(value)
 
+
 # ---------------------------------------------------------------------------
 # surface_range
 # ---------------------------------------------------------------------------
