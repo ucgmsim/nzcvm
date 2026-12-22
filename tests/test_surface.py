@@ -413,3 +413,113 @@ def test_surface_grid_keeps_valid_nodes_beside_a_nan_node() -> None:
     # Strictly inside a cell with the NaN corner.
     value, _ = grid.query(150.0, 50.0, clamp=False)
     assert np.isnan(value)
+
+# ---------------------------------------------------------------------------
+# surface_range
+# ---------------------------------------------------------------------------
+
+# Over the synthetic domain's longitude and latitude in NZTM.
+_RANGE_ORIGIN = (1_550_000.0, 5_150_000.0)
+
+
+def _write_linear_zarr(path, nan_at: tuple[int, int] | None = None):
+    """A 60 x 60 upright surface at 100 m spacing with ``z = (dx + 2 dy) / 100``."""
+    dx = 100.0 * np.arange(60)
+    dy = 100.0 * np.arange(60)
+    values = ((dx[None, :] + 2.0 * dy[:, None]) / 100.0).astype(np.float32)
+    if nan_at is not None:
+        values[nan_at] = np.nan
+    surface_mesh(
+        "linear", values, _RANGE_ORIGIN[0] + dx, _RANGE_ORIGIN[1] + dy
+    ).to_zarr(path)
+    return path
+
+
+def _nztm_bbox(x0: float, y0: float, x1: float, y1: float):
+    """The ``(min_lat, max_lat, min_lon, max_lon)`` of an NZTM box."""
+    import pyproj
+
+    to_lon_lat = pyproj.Transformer.from_crs(2193, 4326, always_xy=True)
+    (lon0, lon1), (lat0, lat1) = to_lon_lat.transform([x0, x1], [y0, y1])
+    return (lat0, lat1, lon0, lon1)
+
+
+def test_surface_range_zarr_contains_the_box_range(tmp_path) -> None:
+    """The Zarr range covers the exact depth range over the projected box."""
+    import pyproj
+
+    from nzcvm.models.surface import surface_range
+
+    path = _write_linear_zarr(tmp_path / "linear.zarr")
+    bbox = _nztm_bbox(1_551_000.0, 5_151_000.0, 1_553_000.0, 5_153_000.0)
+    min_lat, max_lat, min_lon, max_lon = bbox
+
+    # z is linear, so its extremes over the box lie on the box's boundary.
+    t = np.linspace(0.0, 1.0, 201)
+    lon = np.concatenate(
+        [min_lon + (max_lon - min_lon) * t, np.full_like(t, max_lon)]
+        + [max_lon - (max_lon - min_lon) * t, np.full_like(t, min_lon)]
+    )
+    lat = np.concatenate(
+        [np.full_like(t, min_lat), min_lat + (max_lat - min_lat) * t]
+        + [np.full_like(t, max_lat), max_lat - (max_lat - min_lat) * t]
+    )
+    x, y = pyproj.Transformer.from_crs(4326, 2193, always_xy=True).transform(lon, lat)
+    z = ((x - _RANGE_ORIGIN[0]) + 2.0 * (y - _RANGE_ORIGIN[1])) / 100.0
+
+    low, high = surface_range(path, bbox)
+    assert low <= z.min()
+    assert high >= z.max()
+    # Only a window around the box, not the whole surface (0 to 177).
+    assert low > 0.0
+    assert high < 177.0
+
+
+def test_surface_range_hdf5_negates_elevation(tmp_path) -> None:
+    """The HDF5 range is the negated elevation range of the nodes read."""
+    import h5py
+
+    from nzcvm.models.surface import read_surface_file, surface_range
+
+    lon = np.linspace(172.0, 172.5, 11)
+    lat = np.linspace(-43.8, -43.4, 9)
+    rng = np.random.default_rng(2)
+    elevation = rng.uniform(-50.0, 500.0, (len(lat), len(lon)))
+    path = tmp_path / "surface.h5"
+    with h5py.File(path, "w") as handle:
+        handle["latitude"], handle["longitude"] = lat, lon
+        handle["elevation"] = elevation
+
+    bbox = (-43.7, -43.5, 172.1, 172.3)
+    inside = elevation[
+        np.ix_((lat >= bbox[0]) & (lat <= bbox[1]), (lon >= bbox[2]) & (lon <= bbox[3]))
+    ]
+    assert inside.size and inside.size < elevation.size
+
+    low, high = surface_range(path, bbox)
+    assert low == pytest.approx(-inside.max())
+    assert high == pytest.approx(-inside.min())
+    depth = read_surface_file(path, bbox=bbox).values
+    assert (low, high) == (np.min(depth), np.max(depth))
+
+
+def test_surface_range_ignores_nan_nodes(tmp_path) -> None:
+    """A NaN node inside the box makes neither bound NaN."""
+    import h5py
+
+    from nzcvm.models.surface import surface_range
+
+    # Node (20, 20) is at NZTM (1_552_000, 5_152_000), inside the box.
+    zarr_path = _write_linear_zarr(tmp_path / "holed.zarr", nan_at=(20, 20))
+    bbox = _nztm_bbox(1_551_000.0, 5_151_000.0, 1_553_000.0, 5_153_000.0)
+    assert np.all(np.isfinite(surface_range(zarr_path, bbox)))
+
+    lon = np.linspace(172.0, 172.5, 11)
+    lat = np.linspace(-43.8, -43.4, 9)
+    elevation = np.arange(len(lat) * len(lon), dtype=float).reshape(len(lat), -1)
+    elevation[4, 4] = np.nan  # (-43.6, 172.2), inside the box below.
+    h5_path = tmp_path / "holed.h5"
+    with h5py.File(h5_path, "w") as handle:
+        handle["latitude"], handle["longitude"] = lat, lon
+        handle["elevation"] = elevation
+    assert np.all(np.isfinite(surface_range(h5_path, (-43.7, -43.5, 172.1, 172.3))))
