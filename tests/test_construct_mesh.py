@@ -590,3 +590,259 @@ def test_depths_come_from_the_reference_topography(tmp_path: Path) -> None:
     np.testing.assert_array_equal(same.z.values, raised_mesh.z.values)
     shift = np.subtract(raised_mesh.attrs["aabb"], same.attrs["aabb"])
     np.testing.assert_allclose(shift[[2, 5]], -100.0, atol=1.0)
+
+
+# ---------------------------------------------------------------------------
+# Layered meshes, piece by piece
+# ---------------------------------------------------------------------------
+
+
+def _unit_tetra_layer(offset: float, quality: float, n_tetra: int = 1):
+    """A layer of *n_tetra* tetrahedra on four vertices, shifted *offset* down."""
+    vertices = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    vertices[:, 2] += offset
+    tetra = np.tile([[0, 1, 2, 3]], (n_tetra, 1))
+    return construct_mesh.Layer(
+        vertices=vertices,
+        tetra=tetra,
+        rho=quality + 0.5,
+        vp=quality + 1.5,
+        vs=quality + 2.5,
+        qp=quality + 3.5,
+        qs=quality + 4.5,
+        alpha=quality / 10.0,
+    )
+
+
+def test_volumetric_mesh_stacks_layers_with_offset_indices() -> None:
+    """Each layer's tetrahedra index its own vertices in the stacked mesh."""
+    layers = [
+        _unit_tetra_layer(0.0, 10.0, n_tetra=2),
+        _unit_tetra_layer(1.0, 20.0, n_tetra=1),
+        _unit_tetra_layer(2.0, 30.0, n_tetra=2),
+    ]
+    geometry = shapely.box(0.0, 0.0, 1.0, 1.0)
+    mesh = construct_mesh.construct_volumetric_mesh(
+        "stack",
+        geometry,
+        layers,
+        priority=7,
+        topography_range=(-10.0, 5.0),
+        crs="EPSG:3857",
+    )
+    np.testing.assert_array_equal(
+        mesh.connectivity.values,
+        [[0, 1, 2, 3]] * 2 + [[4, 5, 6, 7]] + [[8, 9, 10, 11]] * 2,
+    )
+    # Every tetrahedron's corners lie in its own layer.
+    corner_z = mesh.z.values[mesh.connectivity.values]
+    np.testing.assert_array_equal(corner_z.min(axis=1), [0.0, 0.0, 1.0, 2.0, 2.0])
+    for field, shift in [
+        ("rho", 0.5),
+        ("vp", 1.5),
+        ("vs", 2.5),
+        ("qp", 3.5),
+        ("qs", 4.5),
+    ]:
+        values = mesh[field].values
+        assert values.dtype == np.float32
+        np.testing.assert_array_equal(values, np.repeat([10.0, 20.0, 30.0], 4) + shift)
+    np.testing.assert_allclose(mesh.alpha.values, np.repeat([1.0, 2.0, 3.0], 4))
+    assert (mesh.model_type.values == ModelType.INTERPOLATE).all()
+    assert mesh.model_type.dtype == np.uint8
+    assert (mesh.priority.values == 7).all()
+    assert mesh.attrs["name"] == "stack"
+    assert mesh.attrs["crs"] == "EPSG:3857"
+    assert mesh.attrs["geometry"] == shapely.to_wkb(geometry, hex=True)
+    margin = construct_mesh.ELEVATION_MARGIN
+    assert mesh.attrs["aabb"] == pytest.approx(
+        [0.0, 0.0, -10.0 - margin, 1.0, 1.0, 5.0 + 3.0 + margin]
+    )
+
+
+def _slice(pad_top: bool, top=None, bottom=None, model=PROFILE):
+    return construct_mesh.slice_with_model(
+        _square(),
+        TOPOGRAPHY.copy() if top is None else top,
+        TOPOGRAPHY + THICKNESS if bottom is None else bottom,
+        model,
+        culling_volume=1e-3,
+        pad_top=pad_top,
+    )
+
+
+def test_slices_follow_the_model_layers() -> None:
+    layers = _slice(pad_top=False)
+    assert [layer.vs for layer in layers] == PROFILE["vs"].tolist()
+    assert [layer.rho for layer in layers] == PROFILE["rho"].tolist()
+    assert all(layer.alpha == 1.0 for layer in layers)
+    # Each slice spans from the previous one's bottom to its own.
+    tops = [float(layer.vertices[::2, 2].min()) for layer in layers]
+    bottoms = [float(layer.vertices[1::2, 2].max()) for layer in layers]
+    assert tops == pytest.approx([TOPOGRAPHY.min(), 100.0, 300.0])
+    assert bottoms == pytest.approx([100.0, 300.0, THICKNESS + TOPOGRAPHY.max()])
+
+
+def test_pad_top_raises_only_the_first_slice() -> None:
+    plain = _slice(pad_top=False)
+    padded = _slice(pad_top=True)
+    np.testing.assert_allclose(
+        padded[0].vertices[::2, 2], plain[0].vertices[::2, 2] - PAD_DEPTH
+    )
+    np.testing.assert_array_equal(padded[0].vertices[1::2], plain[0].vertices[1::2])
+    for later, unpadded in zip(padded[1:], plain[1:], strict=True):
+        np.testing.assert_array_equal(later.vertices, unpadded.vertices)
+
+
+def test_pad_top_raises_the_first_emitted_slice() -> None:
+    """A layer above the whole basin emits nothing, so the next one is padded."""
+    # TOPOGRAPHY lies between 60 m up and 0 m, so the top surface lies 110
+    # to 170 m down, below the first layer's 100 m bottom.
+    top = TOPOGRAPHY + 170.0
+    padded = _slice(pad_top=True, top=top)
+    assert [layer.vs for layer in padded] == PROFILE["vs"].tolist()[1:]
+    np.testing.assert_allclose(padded[0].vertices[::2, 2], top - PAD_DEPTH)
+
+
+def test_slicing_stops_once_the_basin_is_full() -> None:
+    """Layers below the basement emit nothing."""
+    bottom = np.full(4, 200.0)
+    layers = _slice(pad_top=False, bottom=bottom)
+    assert [layer.vs for layer in layers] == PROFILE["vs"].tolist()[:2]
+    assert float(layers[-1].vertices[:, 2].max()) == pytest.approx(200.0)
+
+
+def test_slicing_skips_layers_culled_to_nothing() -> None:
+    """A layer too thin to keep any tetrahedron is skipped, not emitted."""
+    flat = np.zeros(4)
+    model = PROFILE.assign(z=[0.0, 1e-9, 300.0], thickness=[1e-9, 299.999999999, 1e6])
+    layers = _slice(pad_top=False, top=flat, bottom=flat + THICKNESS, model=model)
+    assert [layer.vs for layer in layers] == PROFILE["vs"].tolist()[1:]
+    assert float(layers[0].vertices[:, 2].min()) == pytest.approx(0.0)
+
+
+def test_mesh_constraints_fill_missing_values_from_the_other_surface() -> None:
+    top = np.array([0.0, np.nan, 10.0, 50.0])
+    bottom = np.array([np.nan, 20.0, 30.0, 40.0])
+    top, bottom = construct_mesh.enforce_mesh_constraints(top, bottom)
+    # A missing bottom crimps to the top, a missing top to the bottom, and a
+    # top below the bottom rises to it.
+    np.testing.assert_array_equal(top, [0.0, 20.0, 10.0, 40.0])
+    np.testing.assert_array_equal(bottom, [0.0, 20.0, 30.0, 40.0])
+
+
+def test_mesh_constraints_reject_columns_missing_both_surfaces() -> None:
+    top = np.array([0.0, np.nan, np.nan])
+    bottom = np.array([1.0, np.nan, np.nan])
+    with pytest.raises(ValueError, match="nan values in both") as error:
+        construct_mesh.enforce_mesh_constraints(top, bottom)
+    assert "array([1, 2])" in "".join(error.value.__notes__)
+
+
+def test_interpolate_surface_extends_its_edge(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    x, y = np.meshgrid(np.arange(3.0), np.arange(3.0), indexing="ij")
+    grid = SurfaceGrid(x, y, 10.0 * x)
+    values = construct_mesh.interpolate_surface(
+        grid, np.array([[1.0, 1.0], [5.0, 1.0], [-1.0, 1.0]]), label="plane"
+    )
+    np.testing.assert_allclose(values, [10.0, 20.0, 0.0])
+    assert "2 of 3 vertices fell outside the extent of the plane" in (
+        capsys.readouterr().out
+    )
+
+
+def test_retain_connected_keeps_pieces_touching_the_basin() -> None:
+    inner = shapely.box(0.0, 0.0, 1.0, 1.0)
+    assert construct_mesh.retain_connected(inner, inner) is inner
+    touching = shapely.box(0.5, 0.5, 2.0, 2.0)
+    stray = shapely.box(5.0, 5.0, 6.0, 6.0)
+    kept = construct_mesh.retain_connected(
+        shapely.MultiPolygon([touching, stray]), inner
+    )
+    assert kept.equals(touching)
+    with pytest.raises(TypeError, match="Invalid geometry"):
+        construct_mesh.retain_connected(shapely.Point(0.0, 0.0), inner)
+
+
+def test_samples_cover_the_grid_when_no_node_is_near_the_outline() -> None:
+    """An outline between the nodes of a coarse grid samples the whole grid."""
+    x, y = np.meshgrid([0.0, 2 * SIDE], [0.0, 2 * SIDE])
+    grid = SurfaceGrid(x, y, np.zeros_like(x))
+    outline = shapely.box(0.4 * SIDE, 0.4 * SIDE, 0.6 * SIDE, 0.6 * SIDE)
+    points, spacing = surface_samples(grid, outline, per_cell=4)
+    # The lattice spans the one cell at a quarter of its edge, and only the
+    # sample at its centre lies inside the outline.
+    assert spacing == pytest.approx(SIDE / 2)
+    np.testing.assert_allclose(points, [[SIDE / 2, SIDE / 2]])
+
+
+def _basin(smoothing: float = 0.0) -> construct_mesh.Basin:
+    inner = shapely.box(0.0, 0.0, 0.5 * SIDE, SIDE)
+    return construct_mesh.Basin(
+        construct_mesh.BasinOutline(inner, SQUARE, smoothing),
+        _square(),
+        topography_range=(0.0, 0.0),
+        crs="EPSG:2193",
+    )
+
+
+def test_mesh_layer_slices_a_layered_basin(tmp_path: Path) -> None:
+    top = np.array([0.0, np.nan, 0.0, 0.0])
+    layer = construct_mesh.BasinLayer(
+        top,
+        np.full(4, 400.0),
+        PROFILE,
+        priority=2,
+        output=tmp_path / "slices.zarr",
+        pad_top=False,
+    )
+    mesh = construct_mesh.mesh_layer(
+        _basin(), layer, construct_mesh.MeshOptions(1e-3, layered=True)
+    )
+    # The constraints work on copies.
+    assert np.isnan(layer.top[1])
+    assert mesh.attrs["name"] == "slices"
+    assert (mesh.model_type.values == ModelType.INTERPOLATE).all()
+    assert (mesh.priority.values == 2).all()
+    assert not mesh.has_depth_profile
+    # The missing top crimps to the bottom, so the column at (SIDE, 0) has no
+    # thickness and keeps only vertices at the bottom.
+    pinched = (mesh.x.values == SIDE) & (mesh.y.values == 0.0)
+    assert pinched.any()
+    np.testing.assert_array_equal(mesh.z.values[pinched], 400.0)
+    np.testing.assert_array_equal(np.unique(mesh.vs.values), PROFILE["vs"])
+
+
+def test_smoothing_band_fades_alpha_with_distance() -> None:
+    mesh = _mesh()
+    construct_mesh.fade_smoothing_band(mesh, _basin(smoothing=0.0).outline)
+    assert (mesh.alpha.values == 1.0).all()
+    construct_mesh.fade_smoothing_band(mesh, _basin(smoothing=SIDE).outline)
+    # The inner outline covers x <= SIDE / 2, so the far corners are half way
+    # across the band.
+    expected = np.where(mesh.x.values > 0.0, 0.5, 1.0)
+    np.testing.assert_allclose(mesh.alpha.values, expected)
+
+
+def test_validate_rejects_degenerate_tetrahedra(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    good = tmp_path / "good.zarr"
+    mesh = _mesh()
+    mesh.to_zarr(good, encoding=mesh_encoding(mesh))
+    result = CliRunner().invoke(construct_mesh.app, ["validate", str(good)])
+    assert result.exit_code == 0, result.output
+    assert "good Minimum tetra volume" in result.output
+    assert "Total dataset in-memory requirements" in result.output
+
+    flat = tmp_path / "flat.zarr"
+    mesh["z"].loc[:] = 0.0
+    mesh.to_zarr(flat, encoding=mesh_encoding(mesh))
+    result = CliRunner().invoke(construct_mesh.app, ["validate", str(good), str(flat)])
+    assert result.exit_code != 0
+    assert "Total dataset" not in result.output
