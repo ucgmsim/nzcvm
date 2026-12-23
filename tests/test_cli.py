@@ -77,3 +77,20 @@ def test_generate_prints_config_syntax_errors(tmp_path: Path) -> None:
     result = runner.invoke(app, ["generate", str(config), str(tmp_path / "out")])
     assert result.exit_code == 1
     assert "Syntax Error" in plain(result.output)
+
+
+def test_generate_config_error_reason_keeps_value_with_colon(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "bad.toml"
+    config.write_text(
+        '[grid]\ntype = "regular"\nsurface = "dem.zarr"\nextent_x = "12:30"\n'
+        "extent_y = 36000.0\nthickness = 2000.0\nresolution_x = 1000.0\n"
+        "resolution_y = 1000.0\nresolution_z = 200.0\n\n"
+        "[grid.orientation]\ncrs = 'EPSG:2193'\nazimuth = 0.0\n"
+        "origin_lon = 172.3\norigin_lat = -43.6\n"
+    )
+    result = runner.invoke(app, ["generate", str(config), str(tmp_path / "out")])
+    assert result.exit_code == 1
+    output = " ".join(plain(result.output).replace("│", " ").split())
+    assert "has invalid value '12:30'" in output
