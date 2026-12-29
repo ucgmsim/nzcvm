@@ -1,6 +1,5 @@
 pub mod barycentric;
 pub mod batch;
-pub mod blend;
 pub mod coastline;
 pub mod compact_bvh;
 pub mod grid;
