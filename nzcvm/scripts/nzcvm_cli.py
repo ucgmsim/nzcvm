@@ -115,9 +115,6 @@ def print_config_error(exc: Exception):
 
         reason = getattr(most_specific_exc, "msg", None) or str(most_specific_exc)
 
-        if "has invalid value" in reason and ":" in reason:
-            reason = reason.split(":", 1)[1].strip()
-
         error_content = (
             f"  [bold]Location:[/bold]  [bold blue]{path_str}[/bold blue]\n"
             f"  [bold]Section:[/bold]   {context_name}\n"
